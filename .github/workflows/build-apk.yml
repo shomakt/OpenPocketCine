@@ -34,6 +34,13 @@ jobs:
           grep -n 'HOTSPOT_PREFIXES =' "$f"
           grep -q '"wlan2"' "$f"
 
+      - name: Give the perf variant the release-only MonitorReview stub
+        run: |
+          set -euo pipefail
+          d=Apps/Android/app/src/perf/kotlin/com/opencapture/openpocketcine
+          mkdir -p "$d"
+          [ -f "$d/MonitorReview.kt" ] || cp Apps/Android/app/src/release/kotlin/com/opencapture/openpocketcine/MonitorReview.kt "$d/"
+
       - name: Set up Android NDK 27
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         with:
