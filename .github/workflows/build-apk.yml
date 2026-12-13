@@ -42,14 +42,14 @@ jobs:
       - name: Install Swift Android SDK
         run: ./scripts/ci-install-swift-android.sh
 
-      - name: Gradle assembleDebug
+      - name: Gradle assemblePerf (optimised, debug-signed)
         working-directory: Apps/Android
         env:
           SWIFT_ANDROID_SDK_ID: swift-6.3.3-RELEASE_android
-        run: ./gradlew assembleDebug
+        run: ./gradlew assemblePerf
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: openpocketcine-debug-apk
-          path: Apps/Android/app/build/outputs/apk/debug/*.apk
+          name: openpocketcine-perf-apk
+          path: Apps/Android/app/build/outputs/apk/perf/*.apk
           retention-days: 14
