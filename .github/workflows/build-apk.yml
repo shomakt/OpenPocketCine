@@ -52,6 +52,14 @@ jobs:
       - name: Install Swift Android SDK
         run: ./scripts/ci-install-swift-android.sh
 
+      - name: Use the fixed debug signing key (updates install over the last build)
+        env: {DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.android
+          printf %s "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          test -s ~/.android/debug.keystore
+
       - name: Gradle assemblePerf (optimised, debug-signed)
         working-directory: Apps/Android
         env:
