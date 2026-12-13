@@ -1,0 +1,53 @@
+name: Build debug APK (Honor hotspot fix)
+
+# Vlastita gradnja: autorov main + Honor hotspot sučelje wlan2 u SharedWiFiPath.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+
+      - name: Check out pinned OpenCine next to the repository
+        run: scripts/checkout-opencine.sh
+
+      - name: Patch hotspot interface names (Honor wlan2)
+        run: |
+          set -euo pipefail
+          f=../OpenCine/Android/platform/src/main/kotlin/com/opencapture/opencine/platform/SharedWiFiPath.kt
+          sed -i 's/"wlan1", "wigig"/"wlan1", "wlan2", "wlan3", "wigig"/' "$f"
+          grep -n 'HOTSPOT_PREFIXES =' "$f"
+          grep -q '"wlan2"' "$f"
+
+      - name: Set up Android NDK 27
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r27c
+          link-to-sdk: true
+      - name: Install Swift Android SDK
+        run: ./scripts/ci-install-swift-android.sh
+
+      - name: Gradle assembleDebug
+        working-directory: Apps/Android
+        env:
+          SWIFT_ANDROID_SDK_ID: swift-6.3.3-RELEASE_android
+        run: ./gradlew assembleDebug
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openpocketcine-debug-apk
+          path: Apps/Android/app/build/outputs/apk/debug/*.apk
+          retention-days: 14
