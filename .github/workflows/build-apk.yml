@@ -3,6 +3,8 @@ name: Build debug APK (Honor hotspot fix)
 # Vlastita gradnja: autorov main + Honor hotspot sučelje wlan2 u SharedWiFiPath.
 on:
   workflow_dispatch:
+  push:
+    branches: [honor-build]
 
 permissions:
   contents: read
