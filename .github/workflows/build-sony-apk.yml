@@ -42,7 +42,7 @@ jobs:
           [ -f "$d/MonitorReview.kt" ] || cp Apps/Android/app/src/release/kotlin/com/opencapture/openpocketcine/MonitorReview.kt "$d/"
 
       - name: Let the gimbal stick work in Multiview borrowed Live View
-        run: bash ci-patches/borrowed-gimbal.sh && bash ci-patches/external-diagnostics.sh && bash ci-patches/join-retry.sh && bash ci-patches/avc-keyframe.sh && bash ci-patches/nal-trace.sh && bash ci-patches/multiview-p3-poke.sh && bash ci-patches/decoder-park.sh && bash ci-patches/gimbal-presets.sh
+        run: bash ci-patches/borrowed-gimbal.sh && bash ci-patches/external-diagnostics.sh && bash ci-patches/join-retry.sh && bash ci-patches/avc-keyframe.sh && bash ci-patches/nal-trace.sh && bash ci-patches/multiview-p3-poke.sh && bash ci-patches/decoder-park.sh && bash ci-patches/gimbal-presets.sh && bash ci-patches/multiview-no-false-mirror.sh
 
       - name: Set up Android NDK 27
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
