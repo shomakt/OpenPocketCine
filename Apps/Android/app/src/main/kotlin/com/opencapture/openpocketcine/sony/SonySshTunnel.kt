@@ -73,7 +73,7 @@ class SonySshTunnel(
         }
         hostKey = fingerprint
         session = s
-        return s.setPortForwardingL("127.0.0.1", 0, "127.0.0.1", PtpIp.PORT)
+        return s.setPortForwardingL("127.0.0.1", 0, "localhost", PtpIp.PORT)
     }
 
     val isOpen: Boolean get() = session?.isConnected == true
