@@ -1,6 +1,5 @@
 package com.opencapture.openpocketcine.sony
 
-import androidx.compose.foundation.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -90,7 +89,6 @@ object SonySettings {
 }
 
 /** One settings category for a Sony link: the camera's accepted values as chips. */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory, maxHeight: Float) {
     val state = link.state
@@ -116,7 +114,6 @@ fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun KelvinRow(link: SonyTileLink, state: SonyState) {
     val temp = state.colorTemp
@@ -146,7 +143,6 @@ internal fun KelvinRow(link: SonyTileLink, state: SonyState) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PropChips(prop: SonyProp?, format: (Long) -> String, title: String, set: (Long) -> Unit) {
     if (prop == null) {

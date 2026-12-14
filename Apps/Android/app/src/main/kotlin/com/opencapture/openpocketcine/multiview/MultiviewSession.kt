@@ -582,7 +582,9 @@ class MultiviewSession(
             report(MultiviewLinkStatus.OPENING)
             val config = SonyStore.find(app, camera)
                 ?: throw MultiviewFailure.Message("This Sony camera is not saved on this phone any more.")
-            val proven = withContext(Dispatchers.IO) { withTimeout(SONY_OPEN_MS) { sony.open(config, address, expecting) } }
+            // The stage holds a placeholder until the body's GUID is known; only a real GUID is checked.
+            val expected = expecting?.takeUnless { it.contentEquals(sonyPlaceholderIdentity(camera)) }
+            val proven = withContext(Dispatchers.IO) { withTimeout(SONY_OPEN_MS) { sony.open(config, address, expected) } }
             multiviewLog("multiview: sony ${config.model} opened at $address")
             return proven
         }
