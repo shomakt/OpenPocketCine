@@ -82,7 +82,7 @@ internal fun multiviewStageReadouts(settings: CameraStatus): List<MultiviewReado
 internal fun MultiviewSession.tileReadings(index: Int): MultiviewTileReadings? {
     val tile = tiles[index]
     val camera = tile.camera ?: return null
-    if (tile.isSonyTile) return sonyTileReadings(camera.name, camera.model.name, tile.sony.state, tile.sony.hasPicture)
+    if (tile.isSonyTile) return sonyTileReadings(camera.name, camera.model.name, tile.sony.state, tile.sony.hasPicture, tile.sony.signalLine())
     val power = tile.control.current.power
     val readouts = multiviewTileReadouts(
         index, camera.name, camera.model.name, tile.settings, tile.timecodeReadout,
@@ -127,6 +127,7 @@ internal fun sonyStageReadouts(state: com.opencapture.openpocketcine.sony.SonySt
 
 internal fun sonyTileReadings(
     name: String, model: String, state: com.opencapture.openpocketcine.sony.SonyState, hasPicture: Boolean,
+    signal: String = "",
 ): MultiviewTileReadings {
     val now = com.opencapture.opencine.core.MonotonicInstant.now()
     val battery = when {
@@ -147,7 +148,7 @@ internal fun sonyTileReadings(
         ) else com.opencapture.opencine.core.ObservedValue.unknown,
     )
     return MultiviewTileReadings(
-        name = name, model = model, format = "Sony", storage = MultiviewTally.UNAVAILABLE,
+        name = name, model = model, format = "Sony", storage = signal.ifEmpty { MultiviewTally.UNAVAILABLE },
         timecode = null, readouts = sonyStageReadouts(state), recordingSeconds = null, power = power,
         hasPicture = hasPicture,
     )

@@ -58,6 +58,47 @@ class SonyTileLink(
         private set
     /** When the camera last delivered a live-view JPEG (drawn or not): the link's health. */
     @Volatile var lastJpegAt: Long = 0L
+
+    private var signalFrames = 0L
+    private var signalAt = 0L
+    private var signalFps = -1.0
+    private var wifiLabel = ""
+    private var wifiAt = 0L
+
+    /**
+     * "▂▄▆█ 5 GHz ch36" for the Multiview tile: live-view JPEGs per second (4 bars from 15 fps, Sony's
+     * Wi-Fi live view runs below the DJI 25), dots without picture, then the phone's Wi-Fi band.
+     */
+    @Synchronized
+    fun signalLine(): String {
+        val now = SystemClock.elapsedRealtime()
+        val f = frames
+        val dt = now - signalAt
+        if (f < signalFrames || signalAt == 0L) { signalFrames = f; signalAt = now; signalFps = -1.0 }
+        else if (dt >= 1000L) { signalFps = (f - signalFrames) * 1000.0 / dt; signalFrames = f; signalAt = now }
+        val stale = lastJpegAt == 0L || now - lastJpegAt > 2000L
+        val bars = when {
+            !hasPicture || stale -> 0
+            signalFps < 0.0 || signalFps >= 15.0 -> 4
+            signalFps >= 10.0 -> 3
+            signalFps >= 5.0 -> 2
+            else -> 1
+        }
+        if (wifiAt == 0L || now - wifiAt > 3000L) {
+            wifiAt = now
+            wifiLabel = runCatching {
+                val wifi = app.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                @Suppress("DEPRECATION") val mhz = wifi.connectionInfo?.frequency ?: -1
+                when (mhz) {
+                    in 2401..2499 -> "2.4 GHz ch${(mhz - 2407) / 5}"
+                    in 4900..5899 -> "5 GHz ch${(mhz - 5000) / 5}"
+                    in 5925..7125 -> "6 GHz ch${(mhz - 5950) / 5}"
+                    else -> ""
+                }
+            }.getOrDefault("")
+        }
+        return "▂▄▆█".take(bars) + "·".repeat(4 - bars) + (if (wifiLabel.isEmpty()) "" else " $wifiLabel")
+    }
         private set
     /** Bumped by close(): an open() that finishes after it must not install its camera. */
     @Volatile private var generation = 0
