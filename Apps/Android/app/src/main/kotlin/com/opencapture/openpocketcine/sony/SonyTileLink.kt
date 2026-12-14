@@ -183,6 +183,7 @@ class SonyTileLink(
     private fun loop(cam: SonyCamera, onFirstPicture: () -> Unit) {
         var lastPoll = 0L
         var reuse: Bitmap? = null
+        var prevJpeg: ByteArray? = null
         val paint = Paint(Paint.FILTER_BITMAP_FLAG)
         var misses = 0
         try {
@@ -201,6 +202,13 @@ class SonyTileLink(
                     continue
                 }
                 misses = 0
+                // The body can hand the same live-view frame out twice: skip decoding and drawing it again.
+                if (prevJpeg?.contentEquals(jpeg) == true) {
+                    lastJpegAt = SystemClock.elapsedRealtime()
+                    Thread.sleep(8)
+                    continue
+                }
+                prevJpeg = jpeg
                 val options = BitmapFactory.Options().apply {
                     inMutable = true
                     inBitmap = reuse

@@ -50,9 +50,12 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
     }
     // sony-build: while Multiview is open the phone must not freeze the app in the background.
     val keepAliveContext = LocalContext.current.applicationContext
+    val rateActivity = MultiviewDisplayRate.activityOf(LocalContext.current)
     DisposableEffect(session) {
         MultiviewKeepAlive.start(keepAliveContext)
+        rateActivity?.let { MultiviewDisplayRate.apply(it) }
         onDispose {
+            rateActivity?.let { MultiviewDisplayRate.restore(it) }
             MultiviewKeepAlive.stop(keepAliveContext)
             session.sonyFullSlot = null
         }
