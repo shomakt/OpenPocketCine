@@ -803,6 +803,9 @@ class MultiviewSession(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val path = SharedWiFi(app)
+    /** sony-build: the Sony tile shown full screen (double tap), or null. */
+    var sonyFullSlot by mutableStateOf<Int?>(null)
+
     val tiles: List<Tile> = List(MultiviewQualificationPolicy.tileCount) { Tile(it, app, scope, path) }
     private val scanner = BleLink(app)
 
@@ -1102,8 +1105,11 @@ class MultiviewSession(
 
         override fun openLiveView(slot: Int): Boolean {
             val tile = tiles[slot]
-            // sony-build: a Sony tile has no borrowed DJI Live View; its picture stays on the stage.
-            if (tile.isSonyTile) return false
+            // sony-build: a Sony tile has no borrowed DJI Live View; it opens our own full-screen view.
+            if (tile.isSonyTile) {
+                sonyFullSlot = slot
+                return false
+            }
             val camera = tile.camera ?: return false
             val model = AppModel(app, borrowing = tile.decoder, teleprompter = appModel?.teleprompter)
             model.session.updateMultiview(camera, tile.driver, tile.latestSettings)

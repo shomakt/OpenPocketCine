@@ -76,6 +76,13 @@ class SonyTileLink(
 
     val hasSurface: Boolean get() = synchronized(surfaceLock) { surface != null }
 
+    /** A second target: the full-screen Sony view, drawn aspect-fit next to the tile. */
+    private var fullSurface: Surface? = null
+
+    fun attachFullSurface(next: Surface?) = synchronized(surfaceLock) { fullSurface = next }
+
+    fun detachFullSurface(expected: Surface) = synchronized(surfaceLock) { if (fullSurface === expected) fullSurface = null }
+
     /** Whether a Sony PTP/IP (or SSH, with authentication) service answers at [address]. */
     fun probe(address: String, authenticated: Boolean, timeoutMs: Int = 600): Boolean =
         sonyProbe(bind, address, authenticated, timeoutMs)
@@ -158,18 +165,31 @@ class SonyTileLink(
     }
 
     private fun draw(bitmap: Bitmap, paint: Paint): Boolean = synchronized(surfaceLock) {
-        val target = surface ?: return false
+        val tile = surface?.let { drawOn(it, bitmap, paint, fit = false) } == true
+        val full = fullSurface?.let { drawOn(it, bitmap, paint, fit = true) } == true
+        tile || full
+    }
+
+    private fun drawOn(target: Surface, bitmap: Bitmap, paint: Paint, fit: Boolean): Boolean {
         if (!target.isValid) return false
         val canvas: Canvas = runCatching { target.lockHardwareCanvas() }.getOrNull()
             ?: runCatching { target.lockCanvas(null) }.getOrNull()
             ?: return false
         try {
             canvas.drawColor(Color.BLACK)
-            canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), paint)
+            val dest = if (!fit) Rect(0, 0, canvas.width, canvas.height) else {
+                val scale = minOf(canvas.width.toFloat() / bitmap.width, canvas.height.toFloat() / bitmap.height)
+                val w = (bitmap.width * scale).toInt()
+                val h = (bitmap.height * scale).toInt()
+                val x = (canvas.width - w) / 2
+                val y = (canvas.height - h) / 2
+                Rect(x, y, x + w, y + h)
+            }
+            canvas.drawBitmap(bitmap, null, dest, paint)
         } finally {
             runCatching { target.unlockCanvasAndPost(canvas) }
         }
-        true
+        return true
     }
 
     private fun publish(s: SonyState) {

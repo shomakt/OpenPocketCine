@@ -55,7 +55,7 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
         // Hidden while a tile is open in Live View: its own corner holds the grid button there.
-        if (session.tiles.none { it.liveModel != null }) androidx.compose.material3.SmallFloatingActionButton(
+        if (session.sonyFullSlot == null && session.tiles.none { it.liveModel != null }) androidx.compose.material3.SmallFloatingActionButton(
             onClick = { sonyOpen = true },
             containerColor = androidx.compose.ui.graphics.Color(0xCC1E2124),
             contentColor = androidx.compose.ui.graphics.Color(0xFFFF6F61),
@@ -63,6 +63,12 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
             modifier = if (landscape) Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 118.dp)
             else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
         ) { androidx.compose.material3.Text("SONY", fontSize = 11.sp) }
+        session.sonyFullSlot?.let { slot ->
+            val tile = session.tiles[slot]
+            // Leaves by itself when that tile stops being a Sony camera (removed, swapped).
+            if (tile.isSonyTile) SonyFullView(tile) { session.sonyFullSlot = null }
+            else session.sonyFullSlot = null
+        }
     }
     if (sonyOpen) {
         com.opencapture.openpocketcine.sony.SonyCamerasDialog(
