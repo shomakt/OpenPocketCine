@@ -117,12 +117,13 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
         gimbalPresetZoomJob?.cancel()
         runProgrammedMove(program, quick = true)
-        gimbalPresetZoomJob = if (!zoomChange) null else scope.launch {
+        gimbalPresetZoomJob = scope.launch {
             // Only while the lens still sits where it was: an operator zoom in between wins.
             fun pending() = kotlin.math.abs(zoom - _zoomReadout.value) > 0.05 && kotlin.math.abs(lensBefore - _zoomReadout.value) <= 0.05
             delay(300)
             while (_gimbalMoveRunning.value) delay(100)
-            if (!pending()) return@launch
+            Log.i(TAG, "gimbal-preset: move ${index + 1} ended at $liveGimbalWaypoint note=${_controlNote.value}")
+            if (!zoomChange || !pending()) return@launch
             applyGimbalPresetZoom(zoom)
             delay(2_500)
             if (pending() && !_gimbalMoveRunning.value) {
