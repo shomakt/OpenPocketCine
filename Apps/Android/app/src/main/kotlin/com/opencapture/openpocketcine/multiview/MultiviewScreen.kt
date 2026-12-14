@@ -48,6 +48,12 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
         session.appModel = model
         onDispose { if (session.appModel === model) session.appModel = null }
     }
+    // sony-build: while Multiview is open the phone must not freeze the app in the background.
+    val keepAliveContext = LocalContext.current.applicationContext
+    DisposableEffect(session) {
+        MultiviewKeepAlive.start(keepAliveContext)
+        onDispose { MultiviewKeepAlive.stop(keepAliveContext) }
+    }
     // sony-build: the shared stage plus Pocket's Sony cameras screen (saved bodies join the Add list).
     var sonyOpen by remember { mutableStateOf(false) }
     val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==

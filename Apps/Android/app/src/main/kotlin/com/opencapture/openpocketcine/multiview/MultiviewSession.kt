@@ -105,7 +105,7 @@ import com.opencapture.opencine.runtime.ScopeSampleBus
 
 private const val TAG = "Multiview"
 
-private fun multiviewLog(line: String) {
+internal fun multiviewLog(line: String) {
     Log.i(TAG, line)
     DiagnosticCenter.log("info", "multiview", "session", line)
 }
