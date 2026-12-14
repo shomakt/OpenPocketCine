@@ -58,6 +58,7 @@ class SonyTileLink(
         private set
     /** When the camera last delivered a live-view JPEG (drawn or not): the link's health. */
     @Volatile var lastJpegAt: Long = 0L
+        private set
 
     private var signalFrames = 0L
     private var signalAt = 0L
@@ -99,7 +100,7 @@ class SonyTileLink(
         }
         return "▂▄▆█".take(bars) + "·".repeat(4 - bars) + (if (wifiLabel.isEmpty()) "" else " $wifiLabel")
     }
-        private set
+
     /** Bumped by close(): an open() that finishes after it must not install its camera. */
     @Volatile private var generation = 0
     @Volatile private var opening: SonyCamera? = null
