@@ -50,13 +50,17 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
     }
     // sony-build: the shared stage plus Pocket's Sony cameras screen (saved bodies join the Add list).
     var sonyOpen by remember { mutableStateOf(false) }
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
         androidx.compose.material3.SmallFloatingActionButton(
             onClick = { sonyOpen = true },
             containerColor = androidx.compose.ui.graphics.Color(0xCC1E2124),
             contentColor = androidx.compose.ui.graphics.Color(0xFFFF6F61),
-            modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
+            // Landscape: the stage's tool rail owns the bottom-left corner, so sit under the Wi-Fi icon.
+            modifier = if (landscape) Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 118.dp)
+            else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
         ) { androidx.compose.material3.Text("SONY", fontSize = 11.sp) }
     }
     if (sonyOpen) {
