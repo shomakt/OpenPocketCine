@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Four gimbal pose presets per camera (1-4), in single-camera Live View and in Multiview's
 # borrowed Live View. Long press stores the live pose (pan, tilt, zoom), a tap drives the
-# gimbal there as a one-leg native program (A = live pose, B = preset) without the 3 s
-# countdown. Pace: Fast 1.5 s / Mid 4 s / Cine 10 s. Presets are stored per camera id in
+# zoom back over the plain zoom command and pan/tilt there as a one-leg native program
+# (A = live pose, B = preset) without the 3 s countdown. The last stored or recalled preset
+# is highlighted. Pace: Fast 1.5 s / Mid 4 s / Cine 10 s. Presets are stored per camera id in
 # SharedPreferences, so they survive an app restart and a Multiview tile finds its own.
 set -euo pipefail
 PY=$(command -v python3 || command -v python)
@@ -29,6 +30,9 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
     private var gimbalPresetCameraId: String? = null
     private val _gimbalPresetPace = MutableStateFlow(gimbalPresetPrefs.getInt("pace", 1).coerceIn(0, 2))
     val gimbalPresetPace: StateFlow<Int> = _gimbalPresetPace.asStateFlow()
+    /** Last preset stored or recalled on this camera: the bar highlights it. */
+    private val _gimbalActivePreset = MutableStateFlow(-1)
+    val gimbalActivePreset: StateFlow<Int> = _gimbalActivePreset.asStateFlow()
 
     /** The connected camera's presets; reloads when the camera changes. */
     val gimbalPresets: StateFlow<List<GimbalWaypoint?>>
@@ -41,6 +45,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         val id = connectedCamera?.id
         if (id == gimbalPresetCameraId) return
         gimbalPresetCameraId = id
+        _gimbalActivePreset.value = id?.let { gimbalPresetPrefs.getInt("$it#active", -1) } ?: -1
         _gimbalPresets.value = List(GIMBAL_PRESET_COUNT) { i ->
             id?.let { gimbalPresetPrefs.getString("$it#$i", null) }?.let(::decodeGimbalPreset)
         }
@@ -78,6 +83,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         val nat = pose.nativePitchDeg?.toString() ?: ""
         gimbalPresetPrefs.edit().putString("$id#$index", "${pose.yawDeg},${pose.pitchDeg},${pose.zoom},$nat").apply()
         _gimbalPresets.value = _gimbalPresets.value.toMutableList().also { it[index] = pose }
+        markGimbalPresetActive(id, index)
         _controlNote.value = "Preset ${index + 1} saved"
         Log.i(TAG, "gimbal-preset: save ${index + 1} camera=$id $pose")
     }
@@ -97,12 +103,24 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         }
         if (_gimbalMoveRunning.value) cancelProgrammedMove()
         val seconds = GIMBAL_PRESET_SECONDS[_gimbalPresetPace.value.coerceIn(0, 2)]
-        var program = GimbalProgram(a = from, b = target, durationAB = seconds)
-        if (!supportsZoom || datalink?.programmedZoomFailure(program) != null) {
-            program = GimbalProgram(a = from, b = target.copy(zoom = from.zoom), durationAB = seconds)
+        // Zoom goes over the plain zoom command (same as the 1x/2x chips and the slider): the
+        // native program's zoom leg refuses or drops out on missing lens feedback, which left
+        // presets recalling only pan and tilt. The program then moves pan/tilt alone.
+        val zoom = target.zoom
+        val zoomChange = supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
+            kotlin.math.abs(zoom - _zoomReadout.value) > 0.05
+        if (zoomChange) {
+            if (CamFov.chipWrite(zoom) != null) setZoom(zoom) else setZoomSlider(zoom)
         }
-        Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=${program.b}")
+        val program = GimbalProgram(a = from, b = target.copy(zoom = from.zoom), durationAB = seconds)
+        connectedCamera?.id?.let { markGimbalPresetActive(it, index) }
+        Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
         runProgrammedMove(program, quick = true)
+    }
+
+    private fun markGimbalPresetActive(id: String, index: Int) {
+        _gimbalActivePreset.value = index
+        gimbalPresetPrefs.edit().putInt("$id#active", index).apply()
     }
 
 '''
@@ -131,11 +149,12 @@ private val GIMBAL_PRESET_SECONDS = doubleArrayOf(1.5, 4.0, 10.0)
 chrome = "../OpenCine/Android/camera-controls/src/main/kotlin/com/opencapture/opencine/cameracontrols/LiveGimbalChrome.kt"
 patch(chrome, [
     ("import androidx.compose.foundation.gestures.awaitFirstDown\n",
-     "import androidx.compose.foundation.gestures.awaitFirstDown\nimport androidx.compose.foundation.gestures.detectTapGestures\n"),
+     "import androidx.compose.foundation.gestures.awaitFirstDown\nimport androidx.compose.foundation.gestures.detectTapGestures\nimport androidx.compose.foundation.border\n"),
     ("    fun cancelProgrammedMove()\n}\n",
      "    fun cancelProgrammedMove()\n"
      "    val gimbalPresetsFlow: StateFlow<List<GimbalWaypoint?>> get() = NoGimbalPresets.presets\n"
      "    val gimbalPresetPaceFlow: StateFlow<Int> get() = NoGimbalPresets.pace\n"
+     "    val gimbalActivePresetFlow: StateFlow<Int> get() = NoGimbalPresets.active\n"
      "    fun saveGimbalPreset(index: Int) {}\n"
      "    fun goToGimbalPreset(index: Int) {}\n"
      "    fun setGimbalPresetPace(pace: Int) {}\n"
@@ -146,6 +165,7 @@ with open(chrome, "a", encoding="utf-8", newline="") as fh:
 internal object NoGimbalPresets {
     val presets: StateFlow<List<GimbalWaypoint?>> = kotlinx.coroutines.flow.MutableStateFlow(List(4) { null })
     val pace: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(1)
+    val active: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(-1)
 }
 
 private val GIMBAL_PRESET_PACE_LABELS = listOf("FAST", "MID", "CINE")
@@ -160,6 +180,7 @@ fun LiveGimbalPresetBar(model: GimbalChromeHost, layout: LiveMonitorLayout, clus
     val cameraId = model.connectedCameraId
     val presets by remember(cameraId) { model.gimbalPresetsFlow }.collectAsState()
     val pace by model.gimbalPresetPaceFlow.collectAsState()
+    val active by remember(cameraId) { model.gimbalActivePresetFlow }.collectAsState()
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val cell = 40f
     val gap = 6f
@@ -179,10 +200,12 @@ fun LiveGimbalPresetBar(model: GimbalChromeHost, layout: LiveMonitorLayout, clus
     val buttons: @Composable () -> Unit = {
         presets.forEachIndexed { i, pose ->
             val set = pose != null
+            val on = set && i == active
             Box(
                 Modifier.size(cell.dp)
-                    .background(if (set) Color(0xE61E88E5) else Color(0x99000000), CircleShape)
-                    .semantics { contentDescription = "Gimbal preset ${i + 1}" + if (set) " set" else " empty" }
+                    .background(when { on -> Color(0xF2FF6F4D); set -> Color(0xCC3A3F45); else -> Color(0x80000000) }, CircleShape)
+                    .border(if (on) 2.dp else 1.dp, if (on) Color.White else Color(0x40FFFFFF), CircleShape)
+                    .semantics { contentDescription = "Gimbal preset ${i + 1}" + (if (on) " active" else if (set) " set" else " empty") }
                     .testTag("gimbal.preset.${i + 1}")
                     .pointerInput(enabled, i) {
                         if (enabled) detectTapGestures(
@@ -195,7 +218,7 @@ fun LiveGimbalPresetBar(model: GimbalChromeHost, layout: LiveMonitorLayout, clus
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("${i + 1}", color = if (set) Color.White else Color(0xB3FFFFFF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("${i + 1}", color = if (set) Color.White else Color(0x80FFFFFF), fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         }
         Box(
@@ -239,6 +262,7 @@ patch(app, [
      "    override fun cancelProgrammedMove() = session.cancelProgrammedMove()\n"
      "    override val gimbalPresetsFlow get() = session.gimbalPresets\n"
      "    override val gimbalPresetPaceFlow get() = session.gimbalPresetPace\n"
+     "    override val gimbalActivePresetFlow get() = session.gimbalActivePreset\n"
      "    override fun saveGimbalPreset(index: Int) = session.saveGimbalPreset(index)\n"
      "    override fun goToGimbalPreset(index: Int) = session.goToGimbalPreset(index)\n"
      "    override fun setGimbalPresetPace(pace: Int) = session.setGimbalPresetPace(pace)\n"),
