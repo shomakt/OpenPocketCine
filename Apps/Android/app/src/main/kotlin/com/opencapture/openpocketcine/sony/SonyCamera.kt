@@ -264,7 +264,7 @@ class SonyCamera(
         ptp = null
         tunnel = null
         if (p == null && t == null) return
-        val work = {
+        val work = Runnable {
             if (p != null && !p.closed) {
                 val sender = Thread({ runCatching { p.transact(OC_CLOSE_SESSION) } }, "SonyCloseSession")
                 sender.isDaemon = true
@@ -273,11 +273,12 @@ class SonyCamera(
             }
             p?.close()
             t?.close()
+            Unit
         }
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             Thread(work, "SonyClose").apply { isDaemon = true }.start()
         } else {
-            work()
+            work.run()
         }
     }
 
