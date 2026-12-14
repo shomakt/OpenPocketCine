@@ -122,8 +122,15 @@ class SonyCamera(
         val p = ptp ?: throw IOException("closed")
         val r = p.transact(OC_SDIO_GET_ALL_EXT_DEVICE_PROP_INFO, intArrayOf(if (onlyChanged) 1 else 0, 1))
         check(r, "read settings")
-        for (prop in parseAll(r.data)) props[prop.code] = prop
+        val parsed = parseAll(r.data) { msg -> if (!parseLogged) log("sony: 9209 $msg") }
+        for (prop in parsed) props[prop.code] = prop
+        if (!onlyChanged && !parseLogged) {
+            parseLogged = true
+            log("sony: 9209 bytes=${r.data.size} props=${parsed.size} iso=${props[DPC_ISO]?.current} battery=${props[DPC_BATTERY]?.current} head=${hex(r.data, 0, 48)}")
+        }
     }
+
+    @Volatile private var parseLogged = false
 
     /** Reads the camera's settings now (changes only, unless an event or 5 s asks for all). */
     fun refresh(): SonyState {
@@ -270,13 +277,19 @@ class SonyCamera(
         const val DT_UINT32 = 6
         const val DT_INT64 = 7
         const val DT_UINT64 = 8
+        const val DT_INT128 = 9
+        const val DT_UINT128 = 10
         const val DT_STRING = 0xFFFF
+
+        fun hex(d: ByteArray, from: Int, n: Int): String =
+            (from until minOf(d.size, from + n)).joinToString("") { "%02x".format(d[it].toInt() and 0xFF) }
 
         fun size(type: Int): Int = when (type) {
             DT_INT8, DT_UINT8 -> 1
             DT_INT16, DT_UINT16 -> 2
             DT_INT32, DT_UINT32 -> 4
             DT_INT64, DT_UINT64 -> 8
+            DT_INT128, DT_UINT128 -> 16
             else -> -1
         }
 
@@ -287,14 +300,18 @@ class SonyCamera(
         }
 
         /** Parses a 0x9209 reply: u64 count, then Sony property descriptors. */
-        fun parseAll(data: ByteArray): List<SonyProp> {
+        fun parseAll(data: ByteArray, report: (String) -> Unit = {}): List<SonyProp> {
             val out = ArrayList<SonyProp>()
             if (data.size < 8) return out
             val count = PtpIp.u64(data, 0)
             val r = Reader(data, 8)
             var i = 0L
             while (i < count && r.remaining >= 6) {
-                val prop = runCatching { r.descriptor() }.getOrNull() ?: break
+                val at = r.o
+                val prop = runCatching { r.descriptor() }.getOrElse { e ->
+                    report("stopped at #$i offset=$at after ${out.lastOrNull()?.code?.let { "0x%04X".format(it) }}: ${e.message} bytes=${hex(data, at, 32)}")
+                    null
+                } ?: break
                 out += prop
                 i++
             }
@@ -323,9 +340,9 @@ class SonyCamera(
                 return 0
             }
             val n = size(type)
-            if (n < 0 || o + n > d.size) throw IOException("bad datatype $type")
+            if (n < 0 || o + n > d.size) throw IOException("bad datatype 0x%04X".format(type))
             var v = 0L
-            for (k in 0 until n) v = v or ((d[o + k].toLong() and 0xFF) shl (8 * k))
+            for (k in 0 until minOf(n, 8)) v = v or ((d[o + k].toLong() and 0xFF) shl (8 * k))
             if (type == DT_INT8 && v >= 0x80) v -= 0x100
             if (type == DT_INT16 && v >= 0x8000) v -= 0x10000
             if (type == DT_INT32 && v >= 0x80000000L) v -= 0x100000000L
