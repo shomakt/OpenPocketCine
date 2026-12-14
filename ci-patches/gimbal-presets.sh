@@ -104,31 +104,28 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         }
         if (_gimbalMoveRunning.value) cancelProgrammedMove()
         val seconds = GIMBAL_PRESET_SECONDS[_gimbalPresetPace.value.coerceIn(0, 2)]
-        // Zoom goes over the plain zoom command (same as the 1x/2x chips and the slider): the
-        // native program's zoom leg refuses or drops out on missing lens feedback, which left
-        // presets recalling only pan and tilt. The program then moves pan/tilt alone.
+        // Pan/tilt first, zoom after: a zoom write while the native program starts stopped the
+        // pan on the Pocket 4P (target 3x: lens zoomed, gimbal stayed). The program moves pan/tilt
+        // at the live zoom; once it is over the preset zoom goes over the plain zoom command
+        // (same as the 1x/3x chips and the slider), and once more if the body dropped it.
         val zoom = target.zoom
         val lensBefore = _zoomReadout.value
         val zoomChange = supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
-            kotlin.math.abs(zoom - _zoomReadout.value) > 0.05
-        if (zoomChange) {
-            applyGimbalPresetZoom(zoom)
-        }
+            kotlin.math.abs(zoom - lensBefore) > 0.05
         val program = GimbalProgram(a = from, b = target.copy(zoom = from.zoom), durationAB = seconds)
         connectedCamera?.id?.let { markGimbalPresetActive(it, index) }
         Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
-        runProgrammedMove(program, quick = true)
-        // A zoom write sent while the gimbal program starts can be dropped by the body (seen on
-        // the Pocket 4P): once the leg is over, write the preset zoom again if the lens is off.
         gimbalPresetZoomJob?.cancel()
-        gimbalPresetZoomJob = if (!supportsZoom || !zoom.isFinite() || zoom < 1.0) null else scope.launch {
-            delay(600)
+        runProgrammedMove(program, quick = true)
+        gimbalPresetZoomJob = if (!zoomChange) null else scope.launch {
             // Only while the lens still sits where it was: an operator zoom in between wins.
-            fun dropped() = kotlin.math.abs(zoom - _zoomReadout.value) > 0.05 && kotlin.math.abs(lensBefore - _zoomReadout.value) <= 0.05
-            if (dropped() && !_gimbalMoveRunning.value) applyGimbalPresetZoom(zoom)
-            delay((seconds * 1000).toLong() + 400)
-            while (_gimbalMoveRunning.value) delay(200)
-            if (dropped()) {
+            fun pending() = kotlin.math.abs(zoom - _zoomReadout.value) > 0.05 && kotlin.math.abs(lensBefore - _zoomReadout.value) <= 0.05
+            delay(300)
+            while (_gimbalMoveRunning.value) delay(100)
+            if (!pending()) return@launch
+            applyGimbalPresetZoom(zoom)
+            delay(2_500)
+            if (pending() && !_gimbalMoveRunning.value) {
                 Log.i(TAG, "gimbal-preset: zoom again ${CamFov.displayLabel(zoom)} (lens ${CamFov.displayLabel(_zoomReadout.value)})")
                 applyGimbalPresetZoom(zoom)
             }
