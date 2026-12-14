@@ -55,7 +55,7 @@ class SonyCamera(
 ) {
     private var tunnel: SonySshTunnel? = null
     private var ptp: PtpIp? = null
-    private val props = HashMap<Int, SonyProp>()
+    private val props = java.util.concurrent.ConcurrentHashMap<Int, SonyProp>()
     @Volatile private var liveViewReady = false
 
     /** The SSH host key fingerprint (Access Authentication only). */
@@ -87,6 +87,8 @@ class SonyCamera(
             modelName = p.responderName
             log("sony: ptp/ip up name=${p.responderName}")
             check(p.transact(OC_OPEN_SESSION, intArrayOf(1)), "OpenSession", allow = setOf(PtpIp.RC_SESSION_ALREADY_OPEN))
+            // Paired: a silent camera (powered off, out of range) must fail fast, not after 60 s.
+            p.setReadTimeout(SESSION_TIMEOUT_MS)
             p.transact(OC_GET_DEVICE_INFO)
             check(p.transact(OC_SDIO_CONNECT, intArrayOf(1, 0, 0)), "SDIO connect 1")
             check(p.transact(OC_SDIO_CONNECT, intArrayOf(2, 0, 0)), "SDIO connect 2")
@@ -154,8 +156,10 @@ class SonyCamera(
         val now = System.currentTimeMillis()
         val full = now - lastFull > 5_000
         if (full) lastFull = now
-        refreshAll(onlyChanged = !full && !changed)
+        // Cleared before the read: an event arriving during it asks for the next read.
+        val all = full || changed
         changed = false
+        refreshAll(onlyChanged = !all)
         return snapshot()
     }
 
@@ -210,10 +214,12 @@ class SonyCamera(
      * Starts or stops movie recording. The Movie button toggles, so it is pressed only when the
      * camera's own recording state differs; true when the camera then reports [start].
      */
-    fun setRecording(start: Boolean): Boolean {
+    fun setRecording(start: Boolean): Boolean { synchronized(recordLock) {
         refreshAll(onlyChanged = false)
         val now = props[DPC_RECORDING_STATE]?.current?.let { it == 1L }
         if (now == start) return true
+        // The Movie button toggles: pressing it without knowing the state could do the opposite.
+        if (now == null) throw IOException("the camera does not report its recording state")
         press(DPC_MOVIE_REC)
         repeat(30) {
             Thread.sleep(100)
@@ -221,7 +227,7 @@ class SonyCamera(
             if (props[DPC_RECORDING_STATE]?.current?.let { it == 1L } == start) return true
         }
         return false
-    }
+    } }
 
     fun startLiveView() {
         val p = ptp ?: throw IOException("closed")
@@ -246,15 +252,37 @@ class SonyCamera(
         return d.copyOfRange(offset, offset + size)
     }
 
+    private val recordLock = Any()
+
+    /**
+     * Ends the session. Never blocks the main thread: a live-view read may hold the channel for
+     * seconds, so CloseSession gets 1.5 s and the sockets are closed regardless.
+     */
     fun close() {
-        runCatching { ptp?.let { if (!it.closed) it.transact(OC_CLOSE_SESSION) } }
-        ptp?.close()
+        val p = ptp
+        val t = tunnel
         ptp = null
-        tunnel?.close()
         tunnel = null
+        if (p == null && t == null) return
+        val work = {
+            if (p != null && !p.closed) {
+                val sender = Thread({ runCatching { p.transact(OC_CLOSE_SESSION) } }, "SonyCloseSession")
+                sender.isDaemon = true
+                sender.start()
+                runCatching { sender.join(1_500) }
+            }
+            p?.close()
+            t?.close()
+        }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            Thread(work, "SonyClose").apply { isDaemon = true }.start()
+        } else {
+            work()
+        }
     }
 
     companion object {
+        const val SESSION_TIMEOUT_MS = 8_000
         const val OC_GET_DEVICE_INFO = 0x1001
         const val OC_OPEN_SESSION = 0x1002
         const val OC_CLOSE_SESSION = 0x1003

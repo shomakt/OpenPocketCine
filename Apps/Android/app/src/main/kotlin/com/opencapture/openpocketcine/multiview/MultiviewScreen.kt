@@ -52,7 +52,10 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
     val keepAliveContext = LocalContext.current.applicationContext
     DisposableEffect(session) {
         MultiviewKeepAlive.start(keepAliveContext)
-        onDispose { MultiviewKeepAlive.stop(keepAliveContext) }
+        onDispose {
+            MultiviewKeepAlive.stop(keepAliveContext)
+            session.sonyFullSlot = null
+        }
     }
     // sony-build: the shared stage plus Pocket's Sony cameras screen (saved bodies join the Add list).
     var sonyOpen by remember { mutableStateOf(false) }
@@ -69,11 +72,9 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
             modifier = if (landscape) Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 118.dp)
             else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
         ) { androidx.compose.material3.Text("SONY", fontSize = 11.sp) }
-        session.sonyFullSlot?.let { slot ->
-            val tile = session.tiles[slot]
-            // Leaves by itself when that tile stops being a Sony camera (removed, swapped).
-            if (tile.isSonyTile) SonyFullView(tile) { session.sonyFullSlot = null }
-            else session.sonyFullSlot = null
+        // Shown only while that tile is still a Sony camera (removed or swapped: gone).
+        session.sonyFullSlot?.let { session.tiles[it] }?.takeIf { it.isSonyTile }?.let { tile ->
+            SonyFullView(tile) { session.sonyFullSlot = null }
         }
     }
     if (sonyOpen) {

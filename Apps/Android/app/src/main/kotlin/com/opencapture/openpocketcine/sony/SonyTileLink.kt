@@ -56,6 +56,13 @@ class SonyTileLink(
         private set
     @Volatile var failed: String? = null
         private set
+    /** When the camera last delivered a live-view JPEG (drawn or not): the link's health. */
+    @Volatile var lastJpegAt: Long = 0L
+        private set
+    /** Bumped by close(): an open() that finishes after it must not install its camera. */
+    @Volatile private var generation = 0
+    @Volatile private var opening: SonyCamera? = null
+    private val recording = java.util.concurrent.atomic.AtomicBoolean(false)
     /** Picture size of the last frame (for Fit/Fill). */
     @Volatile var pictureWidth = 1024
         private set
@@ -94,16 +101,27 @@ class SonyTileLink(
     fun open(config: SonyCameraConfig, address: String, expecting: ByteArray?): ByteArray {
         close()
         failed = null
+        val gen = generation
         val cam = SonyCamera(config, address, bind, SonyStore.installGuid(app), log)
-        val identity = cam.connect()
+        opening = cam
+        val identity = try {
+            cam.connect()
+        } finally {
+            if (opening === cam) opening = null
+        }
+        if (gen != generation) {
+            // Closed (tile removed, repair, timeout) while pairing: do not leave a session open.
+            cam.close()
+            throw java.io.IOException("Sony link closed")
+        }
         if (expecting != null && !identity.contentEquals(expecting)) {
             cam.close()
             throw java.io.IOException("Another Sony camera answered at $address.")
         }
-        if (config.usesAuthentication && config.hostKey.isEmpty() && cam.hostKey.isNotEmpty()) {
-            SonyStore.upsert(app, config.copy(hostKey = cam.hostKey, host = config.host.ifEmpty { address }))
-        } else if (config.host.isEmpty()) {
-            SonyStore.upsert(app, config.copy(host = address))
+        // The address is a hint, kept current: the camera may get another one from DHCP.
+        val learnedKey = config.usesAuthentication && config.hostKey.isEmpty() && cam.hostKey.isNotEmpty()
+        if (learnedKey || config.host != address) {
+            SonyStore.upsert(app, config.copy(hostKey = if (learnedKey) cam.hostKey else config.hostKey, host = address))
         }
         camera = cam
         publish(cam.refresh())
@@ -149,6 +167,7 @@ class SonyTileLink(
                     ?: runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
                     ?: continue
                 reuse = bitmap
+                lastJpegAt = SystemClock.elapsedRealtime()
                 pictureWidth = bitmap.width
                 pictureHeight = bitmap.height
                 if (draw(bitmap, paint)) {
@@ -158,8 +177,9 @@ class SonyTileLink(
                 }
             }
         } catch (_: InterruptedException) {
-        } catch (e: Exception) {
-            failed = e.message ?: e.javaClass.simpleName
+        } catch (e: Throwable) {
+            // Only the current session may report: an old worker must not fail the new one.
+            if (running && camera === cam) failed = e.message ?: e.javaClass.simpleName
             log("sony: live view stopped: ${e.javaClass.simpleName} ${e.message}")
         }
     }
@@ -214,13 +234,22 @@ class SonyTileLink(
     /** Record start/stop on the camera (blocking). True when the camera accepted it. */
     fun record(start: Boolean): Boolean {
         val cam = camera ?: return false
-        val ok = runCatching { cam.setRecording(start) }.getOrDefault(false)
+        // One press at a time (stage, tile and full view): two would toggle twice.
+        if (!recording.compareAndSet(false, true)) return false
+        val ok = try {
+            runCatching { cam.setRecording(start) }.onFailure { e -> main.post { note = "REC: ${e.message}" } }.getOrDefault(false)
+        } finally {
+            recording.set(false)
+        }
         val s = runCatching { cam.refresh() }.getOrNull()
         if (s != null) main.post { if (camera === cam) publish(s) }
         return ok
     }
 
     fun close() {
+        generation++
+        opening?.close()
+        opening = null
         running = false
         worker?.interrupt()
         worker = null
@@ -229,6 +258,7 @@ class SonyTileLink(
         hasPicture = false
         frames = 0
         lastFrameAt = 0L
+        lastJpegAt = 0L
         recordingObservation = null
     }
 

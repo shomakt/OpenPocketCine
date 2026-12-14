@@ -139,7 +139,16 @@ class PtpIp(
         } catch (e: IOException) {
             close()
             throw e
+        } catch (e: RuntimeException) {
+            // A short or malformed reply leaves the channel out of step: never reuse it.
+            close()
+            throw PtpException("bad reply to 0x%04X: %s".format(opcode, e.javaClass.simpleName))
         }
+    }
+
+    /** The command channel's read timeout (pairing waits long; a live session should not). */
+    fun setReadTimeout(ms: Int) {
+        runCatching { command?.soTimeout = ms }
     }
 
     fun close() {
@@ -176,7 +185,7 @@ class PtpIp(
         const val RC_DEVICE_BUSY = 0x2019
         const val RC_ACCESS_DENIED = 0x200F
 
-        private const val MAX_PACKET = 64 * 1024 * 1024
+        private const val MAX_PACKET = 8 * 1024 * 1024
 
         /** One stable GUID per install, so the camera's pairing remembers this phone. */
         @Volatile var installGuid: ByteArray? = null

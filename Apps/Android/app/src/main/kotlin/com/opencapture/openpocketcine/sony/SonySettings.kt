@@ -90,8 +90,12 @@ object SonySettings {
 
 /** One settings category for a Sony link: the camera's accepted values as chips. */
 @Composable
-fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory, maxHeight: Float) {
+fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory, maxHeight: Float, locked: Boolean = false) {
     val state = link.state
+    if (locked) {
+        Text("Settings are locked on the stage.", color = Color(0xFFB0B0B0), fontSize = 13.sp, modifier = Modifier.padding(8.dp))
+        return
+    }
     Column(
         Modifier.fillMaxWidth().heightIn(max = maxHeight.dp).verticalScroll(rememberScrollState()).padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),

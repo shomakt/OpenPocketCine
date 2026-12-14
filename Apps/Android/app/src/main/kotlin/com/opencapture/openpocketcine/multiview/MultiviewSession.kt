@@ -497,8 +497,13 @@ class MultiviewSession(
             val wanted = member.camera
             if (wanted != null && wanted.isSony) {
                 val config = SonyStore.find(app, wanted) ?: return false
-                if (config.host.isNotEmpty() && config.host != address) return false
-                return withContext(Dispatchers.IO) { sony.probe(address, config.usesAuthentication) }
+                return withContext(Dispatchers.IO) {
+                    // The saved address is a hint: another one counts only when it no longer answers
+                    // (DHCP moved the camera); open() checks the body's identity either way.
+                    if (config.host.isNotEmpty() && config.host != address &&
+                        sony.probe(config.host, config.usesAuthentication)) return@withContext false
+                    sony.probe(address, config.usesAuthentication)
+                }
             }
             val local = path.address(network.hotspot) ?: return false
             return MultiviewDiscovery(path).probe(address, local)
@@ -661,11 +666,12 @@ class MultiviewSession(
         /** The Sony link's repair: a dead session or a frozen picture rejoins. */
         private fun repairSony(context: MultiviewRepairContext): MultiviewRepairStep {
             val now = SystemClock.elapsedRealtime()
-            val fresh = sony.lastFrameAt > 0L && now - sony.lastFrameAt < SONY_STALL_MS
+            // Health is the camera's stream, not our drawing: a remounted tile must not look frozen.
+            val fresh = sony.lastJpegAt > 0L && now - sony.lastJpegAt < SONY_STALL_MS
             context.observeHealth(sony.isOpen && fresh)
             val started = previewStarted ?: return MultiviewRepairStep.Handled
             val dead = !sony.isOpen || sony.failed != null
-            val frozen = if (sony.lastFrameAt > 0L) !fresh else now - started > SONY_FIRST_PICTURE_MS
+            val frozen = if (sony.lastJpegAt > 0L) !fresh else now - started > SONY_FIRST_PICTURE_MS
             if (!dead && !frozen) return MultiviewRepairStep.Healthy
             multiviewLog("multiview: sony repair dead=$dead frozen=$frozen error=${sony.failed}")
             report(MultiviewLinkStatus.RECONNECTING)
@@ -1091,7 +1097,7 @@ class MultiviewSession(
         override fun SettingsControls(
             slot: Int, category: MultiviewSettingsCategory, locked: Boolean, maxHeight: Float, close: () -> Unit,
         ) = if (tiles[slot].isSonyTile) {
-            com.opencapture.openpocketcine.sony.SonySettingsControls(tiles[slot].sony, category, maxHeight)
+            com.opencapture.openpocketcine.sony.SonySettingsControls(tiles[slot].sony, category, maxHeight, locked)
         } else {
             MultiviewSettingsControls(tiles[slot], category, locked, maxHeight, close)
         }
