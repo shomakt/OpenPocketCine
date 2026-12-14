@@ -5,6 +5,11 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +64,7 @@ internal fun SonyFullView(tile: MultiviewSession.Tile, exit: () -> Unit) {
     val s = link.state
     val scope = rememberCoroutineScope()
     var settingsOpen by remember { mutableStateOf(false) }
+    var focusMark by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
     var category by remember { mutableStateOf<MultiviewSettingsCategory>(SonySettings.categories.first()) }
     BackHandler { if (settingsOpen) settingsOpen = false else exit() }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -83,10 +89,33 @@ internal fun SonyFullView(tile: MultiviewSession.Tile, exit: () -> Unit) {
             },
             modifier = Modifier.fillMaxSize(),
         )
-        // Double tap anywhere on the picture goes back to the grid, like DJI's Live View.
+        // Double tap anywhere on the picture goes back to the grid, like DJI's Live View; a single
+        // tap on the picture focuses there (closes the settings panel first when it is open).
         Box(Modifier.fillMaxSize().pointerInput(Unit) {
-            detectTapGestures(onDoubleTap = { exit() }, onTap = { settingsOpen = false })
+            detectTapGestures(onDoubleTap = { exit() }, onTap = { at ->
+                if (settingsOpen) settingsOpen = false else {
+                    val pw = link.pictureWidth.toFloat().coerceAtLeast(1f)
+                    val ph = link.pictureHeight.toFloat().coerceAtLeast(1f)
+                    val scale = minOf(size.width / pw, size.height / ph)
+                    val w = pw * scale
+                    val h = ph * scale
+                    val fx = (at.x - (size.width - w) / 2f) / w
+                    val fy = (at.y - (size.height - h) / 2f) / h
+                    if (fx in 0f..1f && fy in 0f..1f) {
+                        focusMark = at
+                        link.focusAt(fx, fy)
+                    }
+                }
+            })
         })
+        focusMark?.let { at ->
+            val d = LocalDensity.current
+            Box(
+                Modifier.offset { IntOffset((at.x - with(d) { 28.dp.toPx() }).toInt(), (at.y - with(d) { 28.dp.toPx() }).toInt()) }
+                    .size(56.dp).border(2.dp, if (s.focusFound == true) Color(0xFF7CD992) else Color.White, RoundedCornerShape(6.dp)),
+            )
+            LaunchedEffect(at) { kotlinx.coroutines.delay(2500); focusMark = null }
+        }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
@@ -99,6 +128,11 @@ internal fun SonyFullView(tile: MultiviewSession.Tile, exit: () -> Unit) {
                     color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
+                s.focusMode?.current?.let { fm ->
+                    Text(com.opencapture.openpocketcine.sony.SonyFormat.focusMode(fm), color = Color.White, fontSize = 14.sp,
+                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Panel).padding(horizontal = 10.dp, vertical = 6.dp))
+                    Spacer(Modifier.width(8.dp))
+                }
                 val battery = s.battery?.let { "$it%" } ?: s.batteryBars?.let { (n, of) -> "$n/$of" }
                 if (battery != null) Text("▮ $battery", color = Color.White, fontSize = 14.sp,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Panel).padding(horizontal = 10.dp, vertical = 6.dp))

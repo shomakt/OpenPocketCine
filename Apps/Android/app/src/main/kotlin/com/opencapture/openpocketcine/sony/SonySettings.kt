@@ -69,6 +69,33 @@ object SonyFormat {
         else -> "WB 0x%04X".format(v)
     }
 
+    fun focusMode(v: Long): String = when (v) {
+        0x0001L -> "MF"
+        0x0002L -> "AF-S"
+        0x8004L -> "AF-C"
+        0x8005L -> "AF-A"
+        0x8006L -> "DMF"
+        else -> "Focus 0x%04X".format(v)
+    }
+
+    fun focusArea(v: Long): String = when (v) {
+        0x0001L -> "Wide"
+        0x0002L -> "Zone"
+        0x0003L -> "Center"
+        0x0101L -> "Spot S"
+        0x0102L -> "Spot M"
+        0x0103L -> "Spot L"
+        0x0104L -> "Expand spot"
+        0x0201L -> "Track wide"
+        0x0202L -> "Track zone"
+        0x0203L -> "Track center"
+        0x0204L -> "Track spot S"
+        0x0205L -> "Track spot M"
+        0x0206L -> "Track spot L"
+        0x0207L -> "Track expand"
+        else -> "Area 0x%04X".format(v)
+    }
+
     fun kelvin(v: Long): String = when (v) {
         0L -> "<2500K"
         0xFFFFL -> ">9900K"
@@ -83,6 +110,7 @@ object SonySettings {
         MultiviewSettingsCategory.SHUTTER,
         MultiviewSettingsCategory.APERTURE,
         MultiviewSettingsCategory.WB,
+        MultiviewSettingsCategory.FOCUS,
     )
 
     val kelvinPresets: List<Long> = listOf(2800, 3200, 4300, 5000, 5600, 6500, 7500)
@@ -122,10 +150,38 @@ fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory
                 }
                 KelvinRow(link, state)
             }
+            MultiviewSettingsCategory.FOCUS -> SonyFocusControls(link, state)
             else -> Text("Not available on this Sony camera", color = Color.White)
         }
         link.note?.let { Text(it, color = Color(0xFFFF8A80), fontSize = 12.sp) }
     }
+}
+
+/** FOCUS: mode, area, one-shot AF and Near/Far steps (manual focus). */
+@Composable
+internal fun SonyFocusControls(link: SonyTileLink, state: SonyState) {
+    PropChips(state.focusMode, SonyFormat::focusMode, "Focus mode") { v -> link.control("Focus mode") { it.setFocusMode(v) } }
+    PropChips(state.focusArea, SonyFormat::focusArea, "Focus area") { v -> link.control("Focus area") { it.setFocusArea(v) } }
+    val mf = state.focusMode?.current == SonyCamera.FOCUS_MF
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(enabled = !mf, onClick = {
+            link.control("AF") { cam -> if (!cam.autoFocus()) link.postNote("AF: sent (no focus confirmation)") }
+        }) { Text("AF") }
+        Text(
+            when (state.focusFound) { true -> "● in focus"; false -> "○ not in focus"; null -> "" },
+            color = if (state.focusFound == true) Color(0xFF7CD992) else Color(0xFFB0B0B0), fontSize = 12.sp,
+        )
+    }
+    Text(if (mf) "Manual focus: Near / Far" else "Near / Far drive the lens in MF (and DMF after AF).",
+        color = Color(0xFFB0B0B0), fontSize = 12.sp)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (n in listOf(-7, -3, -1, 1, 3, 7)) {
+            OutlinedButton(onClick = { link.control("Focus") { it.manualFocus(n) } }) {
+                Text(if (n < 0) "Near ${-n}" else "Far $n")
+            }
+        }
+    }
+    Text("Tap the picture in full screen to focus there.", color = Color(0xFFB0B0B0), fontSize = 12.sp)
 }
 
 @Composable

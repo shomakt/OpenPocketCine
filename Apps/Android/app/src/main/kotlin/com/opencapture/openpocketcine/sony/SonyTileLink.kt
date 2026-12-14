@@ -259,16 +259,30 @@ class SonyTileLink(
         s.recording?.let { recordingObservation = it to SystemClock.elapsedRealtime() }
     }
 
+    /** A note a control block leaves for [control] to show when it succeeds. */
+    @Volatile private var pendingNote: String? = null
+
+    /** Shows [text] as the link's note once the running [control] call ends. */
+    fun postNote(text: String) { pendingNote = text }
+
+    /** Tap to focus at a fraction of the picture (full view), off the main thread. */
+    fun focusAt(fx: Float, fy: Float) = control("Focus") { cam ->
+        val found = cam.focusAt(fx, fy)
+        postNote(if (found) "Focus: locked" else "Focus: point set")
+    }
+
     /** Runs one control call on the camera off the main thread; refreshes [state] after. */
     fun control(label: String, block: (SonyCamera) -> Unit) {
         val cam = camera ?: return
         Thread({
+            pendingNote = null
             val result = runCatching { block(cam) }
+            val after = pendingNote
             val s = runCatching { cam.refresh() }.getOrNull()
             main.post {
                 if (camera !== cam) return@post
                 s?.let(::publish)
-                note = result.exceptionOrNull()?.let { "$label: ${it.message ?: "refused"}" }
+                note = result.exceptionOrNull()?.let { "$label: ${it.message ?: "refused"}" } ?: after
             }
         }, "SonyControl").start()
     }

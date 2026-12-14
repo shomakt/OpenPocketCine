@@ -38,6 +38,12 @@ data class SonyState(
     val batteryBars: Pair<Int, Int>? = null,
     /** 0xD20E reports USB power. */
     val externalPower: Boolean = false,
+    /** 0x500A: MF, AF-S, AF-C, AF-A, DMF. */
+    val focusMode: SonyProp? = null,
+    /** 0xD22C: wide, zone, center, flexible spot, tracking variants. */
+    val focusArea: SonyProp? = null,
+    /** 0xD213: true while the body reports focus achieved; null until reported. */
+    val focusFound: Boolean? = null,
 )
 
 /**
@@ -180,6 +186,9 @@ class SonyCamera(
             isoActual = props[DPC_ISO_ACTUAL]?.current?.takeIf { it in 1..10_000_000 },
             batteryBars = props[DPC_BATTERY_INDICATOR]?.current?.let(::batteryBars),
             externalPower = props[DPC_BATTERY_INDICATOR]?.current?.let { it in 0x10000L..0x1FFFFL } == true,
+            focusMode = props[DPC_FOCUS_MODE],
+            focusArea = props[DPC_FOCUS_AREA],
+            focusFound = props[DPC_FOCUS_FOUND]?.current?.let { it == 2L },
         )
     }
 
@@ -200,6 +209,53 @@ class SonyCamera(
         check(p.transact(OC_SDIO_CONTROL_DEVICE, intArrayOf(code, 1), encode(1, DT_UINT16)), "button up")
         changed = true
     }
+
+    /** Sets a control (0x9207) to one value, without the Down/Up pair of [press]. */
+    fun controlValue(code: Int, value: Long, type: Int) {
+        val p = ptp ?: throw IOException("closed")
+        check(p.transact(OC_SDIO_CONTROL_DEVICE, intArrayOf(code, 1), encode(value, type)), "control 0x%04X".format(code))
+        changed = true
+    }
+
+    /**
+     * One-shot AF: S1 half-press (0xD2C1), wait up to 1.5 s for focus (0xD213), release. True when the
+     * body reports focus; in movie AF-C it keeps focusing on its own and may not report it.
+     */
+    fun autoFocus(): Boolean {
+        controlValue(DPC_HALF_PRESS, 2, DT_UINT16)
+        try {
+            for (i in 0 until 15) {
+                Thread.sleep(100)
+                refreshAll(onlyChanged = true)
+                if (props[DPC_FOCUS_FOUND]?.current == 2L) return true
+            }
+            return false
+        } finally {
+            runCatching { controlValue(DPC_HALF_PRESS, 1, DT_UINT16) }
+        }
+    }
+
+    /**
+     * Tap to focus: the AF point (0xD2DC, x<<16|y on Sony's 640x480 touch grid) at ([fx], [fy]) of the
+     * picture, after switching a non-spot focus area to Flexible Spot; then one AF unless the lens is MF.
+     */
+    fun focusAt(fx: Float, fy: Float): Boolean {
+        val area = props[DPC_FOCUS_AREA]
+        if (area != null && area.writable && area.enabled && area.current !in POINT_FOCUS_AREAS) {
+            val pick = area.choices.firstOrNull { it == AREA_FLEXIBLE_SPOT_M } ?: area.choices.firstOrNull { it in POINT_FOCUS_AREAS }
+            if (pick != null) setValue(DPC_FOCUS_AREA, pick)
+        }
+        val x = (fx.coerceIn(0f, 1f) * 639f).toLong()
+        val y = (fy.coerceIn(0f, 1f) * 479f).toLong()
+        controlValue(DPC_AF_AREA_POSITION, (x shl 16) or y, DT_UINT32)
+        return if (props[DPC_FOCUS_MODE]?.current == FOCUS_MF) false else autoFocus()
+    }
+
+    /** Manual focus drive (0xD2D1): negative steps toward Near, positive toward Far, 1..7 per call. */
+    fun manualFocus(steps: Int) = controlValue(DPC_MF_ADJUST, steps.coerceIn(-7, 7).toLong(), DT_INT16)
+
+    fun setFocusMode(value: Long) = setValue(DPC_FOCUS_MODE, value)
+    fun setFocusArea(value: Long) = setValue(DPC_FOCUS_AREA, value)
 
     fun setIso(value: Long) = setValue(DPC_ISO, value)
     fun setShutter(value: Long) = setValue(DPC_SHUTTER, value)
@@ -315,6 +371,16 @@ class SonyCamera(
         const val DPC_LIVE_VIEW_STATUS = 0xD221
         const val DPC_POSITION_KEY = 0xD25A
         const val DPC_MOVIE_REC = 0xD2C8
+        const val DPC_FOCUS_MODE = 0x500A
+        const val DPC_FOCUS_AREA = 0xD22C
+        const val DPC_FOCUS_FOUND = 0xD213
+        const val DPC_HALF_PRESS = 0xD2C1
+        const val DPC_MF_ADJUST = 0xD2D1
+        const val DPC_AF_AREA_POSITION = 0xD2DC
+        const val FOCUS_MF = 0x0001L
+        const val AREA_FLEXIBLE_SPOT_M = 0x0102L
+        /** Focus areas that follow a point: Flexible Spot S/M/L, Expand, and their tracking forms. */
+        val POINT_FOCUS_AREAS = setOf(0x0101L, 0x0102L, 0x0103L, 0x0104L, 0x0204L, 0x0205L, 0x0206L, 0x0207L)
 
         const val WB_AUTO = 0x0002L
         const val WB_COLOR_TEMP = 0x8012L
