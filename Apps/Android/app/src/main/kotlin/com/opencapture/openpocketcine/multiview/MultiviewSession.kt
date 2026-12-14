@@ -555,7 +555,16 @@ class MultiviewSession(
                     }
                 }
             }
-            withTimeout(STATION_OPEN_MS) { interruptibleDatalinkOpen { driver.open(identityOnly = true) } }
+            // withTimeout throws TimeoutCancellationException, a CancellationException: callers would take
+            // it as "cancelled" and stop add/join/repair silently. Report a real timeout instead.
+            try {
+                withTimeout(STATION_OPEN_MS) { interruptibleDatalinkOpen { driver.open(identityOnly = true) } }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                multiviewLog("multiview: datalink open timed out after ${STATION_OPEN_MS} ms")
+                driver.close()
+                if (this.driver === driver) this.driver = null
+                throw MultiviewFailure.Timeout()
+            }
             val sent = SystemClock.elapsedRealtime()
             driver.sendCommand(DjiNative.CMD_GET_WIFI_SSID)
             val deadline = sent + 8_000
@@ -661,6 +670,8 @@ class MultiviewSession(
             driver?.close()
             driver = null
             controlLinkUp = false
+            // A closed link has no take state: a stale REC would keep the tally and steer Record all.
+            recordingObservation = null
         }
 
         /** The Sony link's repair: a dead session or a frozen picture rejoins. */

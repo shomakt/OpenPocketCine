@@ -21,6 +21,7 @@ import android.os.PowerManager
  * While Multiview is open this foreground service holds the process, a Wi-Fi lock (no Wi-Fi power
  * save while streaming) and a CPU lock. Closing Multiview stops it.
  */
+@android.annotation.SuppressLint("WakelockTimeout")
 class MultiviewKeepAlive : Service() {
     private var wifiLock: WifiManager.WifiLock? = null
     private var cpuLock: PowerManager.WakeLock? = null
@@ -55,7 +56,7 @@ class MultiviewKeepAlive : Service() {
         }
         if (cpuLock == null) {
             val power = getSystemService(Context.POWER_SERVICE) as PowerManager
-            cpuLock = runCatching { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketCine:multiview").apply { setReferenceCounted(false); acquire(4 * 60 * 60 * 1000L) } }.getOrNull()
+            cpuLock = runCatching { power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PocketCine:multiview").apply { setReferenceCounted(false); acquire() } }.getOrNull()
         }
         multiviewLog("multiview: keep-alive on wifiLock=${wifiLock?.isHeld} cpuLock=${cpuLock?.isHeld}")
         return START_NOT_STICKY
