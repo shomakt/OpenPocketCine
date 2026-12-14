@@ -53,7 +53,8 @@ jobs:
         run: ./scripts/ci-install-swift-android.sh
 
       - name: Use the fixed debug signing key (updates install over the last build)
-        env: {DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}}
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
         run: |
           set -euo pipefail
           mkdir -p ~/.android
