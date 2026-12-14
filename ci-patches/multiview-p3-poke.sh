@@ -9,3 +9,7 @@ perl -0pi -e 's/(        \/\*\* What the tile itself drops when the stage remove
 perl -0pi -e 's/(                    decoder\.prepareAfterForeground\(\)\n                    sendEnable\(driver, camera \?: return MultiviewRepairStep\.Handled\)\n)/$1                    camera?.let { pocket3FormatPoke(driver, it) }\n/' "$f"
 grep -q '^import com.opencapture.opencine.dji.commandExtra' "$f" || sed -i 's/^import com.opencapture.opencine.dji.DatalinkDriver$/import com.opencapture.opencine.dji.DatalinkDriver\nimport com.opencapture.opencine.dji.commandExtra/' "$f"
 grep -n 'pocket3FormatPoke\|import com.opencapture.opencine.dji.commandExtra' "$f"
+# Leaving the borrowed Live View rebuilt every tile codec on purpose; the Pocket 3 then has no
+# keyframe to start from. Its codec survives the view change (decoder-park.sh), so keep it.
+perl -0pi -e 's/(                if \(!tile\.publishing\) continue\n)                tile\.decoder\.rebuildPresentation\(\)\n/$1                if (!camera.model.needsFirstPictureFormatPoke) tile.decoder.rebuildPresentation()\n/' "$f"
+grep -q 'if (!camera.model.needsFirstPictureFormatPoke) tile.decoder.rebuildPresentation()' "$f" || { echo "closeLiveView patch did not apply" >&2; exit 1; }
