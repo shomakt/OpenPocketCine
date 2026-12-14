@@ -54,7 +54,8 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
         android.content.res.Configuration.ORIENTATION_LANDSCAPE
     androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
         com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
-        androidx.compose.material3.SmallFloatingActionButton(
+        // Hidden while a tile is open in Live View: its own corner holds the grid button there.
+        if (session.tiles.none { it.liveModel != null }) androidx.compose.material3.SmallFloatingActionButton(
             onClick = { sonyOpen = true },
             containerColor = androidx.compose.ui.graphics.Color(0xCC1E2124),
             contentColor = androidx.compose.ui.graphics.Color(0xFFFF6F61),
