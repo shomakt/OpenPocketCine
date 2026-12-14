@@ -123,10 +123,21 @@ class SonyCamera(
         val r = p.transact(OC_SDIO_GET_ALL_EXT_DEVICE_PROP_INFO, intArrayOf(if (onlyChanged) 1 else 0, 1))
         check(r, "read settings")
         val parsed = parseAll(r.data) { msg -> if (!parseLogged) log("sony: 9209 $msg") }
+        // Diagnostics: which property moved, so a dial turned on the body names its code.
+        if (parseLogged) {
+            val moved = parsed.mapNotNull { n ->
+                val o = props[n.code]
+                if (o != null && o.current != n.current) "0x%04X:%d>%d".format(n.code, o.current, n.current) else null
+            }
+            if (moved.isNotEmpty() && moved.size < 40) log("sony: changed ${moved.joinToString(" ")}")
+        }
         for (prop in parsed) props[prop.code] = prop
         if (!onlyChanged && !parseLogged) {
             parseLogged = true
             log("sony: 9209 bytes=${r.data.size} props=${parsed.size} iso=${props[DPC_ISO]?.current} battery=${props[DPC_BATTERY]?.current} head=${hex(r.data, 0, 48)}")
+            parsed.chunked(50).forEachIndexed { i, part ->
+                log("sony: props[$i] " + part.joinToString(" ") { "%04X/%d%s=%d#%d".format(it.code, it.dataType, if (it.writable) "w" else "", it.current, it.choices.size) })
+            }
         }
     }
 
