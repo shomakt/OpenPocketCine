@@ -82,6 +82,7 @@ internal fun multiviewStageReadouts(settings: CameraStatus): List<MultiviewReado
 internal fun MultiviewSession.tileReadings(index: Int): MultiviewTileReadings? {
     val tile = tiles[index]
     val camera = tile.camera ?: return null
+    if (tile.isSonyTile) return sonyTileReadings(camera.name, camera.model.name, tile.sony.state, tile.sony.hasPicture)
     val power = tile.control.current.power
     val readouts = multiviewTileReadouts(
         index, camera.name, camera.model.name, tile.settings, tile.timecodeReadout,
@@ -98,3 +99,56 @@ internal fun MultiviewSession.tileReadings(index: Int): MultiviewTileReadings? {
 
 /** The record plan for every camera (null) or one slot, with what blocks it now. */
 internal fun MultiviewSession.recordContext(slot: Int?): MultiviewRecordContext = coordinator.recordContext(slot)
+
+/** sony-build: a Sony tile's program readouts from its PTP properties (ISO, shutter, WB, iris, battery icon). */
+internal fun sonyStageReadouts(state: com.opencapture.openpocketcine.sony.SonyState): List<MultiviewReadout> {
+    val F = com.opencapture.openpocketcine.sony.SonyFormat
+    val iso = state.iso
+    val isoText = when {
+        iso != null && iso.choices.isNotEmpty() && iso.current != 0L ->
+            F.iso(iso.current).removePrefix("ISO ").let { if (it == "AUTO") "A " + (state.isoActual?.toString() ?: "") else it }.trim()
+        state.isoActual != null -> "A ${state.isoActual}"
+        else -> "\u2014"
+    }
+    val shutter = state.shutter?.current?.let(F::shutter) ?: "\u2014"
+    val wb = state.whiteBalance?.current?.let { v ->
+        when (v) {
+            com.opencapture.openpocketcine.sony.SonyCamera.WB_COLOR_TEMP -> state.colorTemp?.current?.let(F::kelvin) ?: "K"
+            0x0002L -> "Auto"
+            else -> F.whiteBalance(v)
+        }
+    } ?: "\u2014"
+    val iris = state.fNumber?.current?.let(F::fNumber) ?: "\u2014"
+    return listOf(
+        MultiviewReadout("ISO", isoText), MultiviewReadout("SHUTTER", shutter),
+        MultiviewReadout("WB", wb), MultiviewReadout("IRIS", iris),
+    )
+}
+
+internal fun sonyTileReadings(
+    name: String, model: String, state: com.opencapture.openpocketcine.sony.SonyState, hasPicture: Boolean,
+): MultiviewTileReadings {
+    val now = com.opencapture.opencine.core.MonotonicInstant.now()
+    val battery = when {
+        state.battery != null -> com.opencapture.opencine.core.ObservedValue(
+            state.battery / 100.0, com.opencapture.opencine.core.ObservationOrigin.CAMERA_REPORTED, now,
+            precision = com.opencapture.opencine.core.ObservationPrecision.Exact,
+        )
+        state.batteryBars != null -> com.opencapture.opencine.core.ObservedValue(
+            state.batteryBars.first.toDouble() / state.batteryBars.second, com.opencapture.opencine.core.ObservationOrigin.CAMERA_REPORTED, now,
+            precision = com.opencapture.opencine.core.ObservationPrecision.Quantized(1.0 / state.batteryBars.second),
+        )
+        else -> com.opencapture.opencine.core.ObservedValue.unknown
+    }
+    val power = PowerStatus(
+        battery = battery,
+        externalPower = if (state.externalPower) com.opencapture.opencine.core.ObservedValue(
+            true, com.opencapture.opencine.core.ObservationOrigin.CAMERA_REPORTED, now,
+        ) else com.opencapture.opencine.core.ObservedValue.unknown,
+    )
+    return MultiviewTileReadings(
+        name = name, model = model, format = "Sony", storage = MultiviewTally.UNAVAILABLE,
+        timecode = null, readouts = sonyStageReadouts(state), recordingSeconds = null, power = power,
+        hasPicture = hasPicture,
+    )
+}

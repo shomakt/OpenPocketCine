@@ -97,7 +97,17 @@ fun SonySettingsControls(link: SonyTileLink, category: MultiviewSettingsCategory
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when (category) {
-            MultiviewSettingsCategory.ISO -> PropChips(state.iso, SonyFormat::iso, "ISO") { v -> link.control("ISO") { it.setIso(v) } }
+            MultiviewSettingsCategory.ISO -> {
+                val iso = state.iso
+                if ((iso == null || iso.choices.isEmpty()) && state.isoActual != null) {
+                    // The body offers no ISO list (ISO AUTO in movie mode): show what it uses now.
+                    Text("ISO: AUTO, now ${state.isoActual}", color = Color.White, fontSize = 13.sp)
+                    Text("The camera offers no ISO list while ISO is AUTO. Set an ISO on the camera to choose it here.",
+                        color = Color(0xFFB0B0B0), fontSize = 12.sp)
+                } else {
+                    PropChips(iso, SonyFormat::iso, "ISO") { v -> link.control("ISO") { it.setIso(v) } }
+                }
+            }
             MultiviewSettingsCategory.SHUTTER ->
                 PropChips(state.shutter, SonyFormat::shutter, "Shutter") { v -> link.control("Shutter") { it.setShutter(v) } }
             MultiviewSettingsCategory.APERTURE ->

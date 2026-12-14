@@ -32,6 +32,12 @@ data class SonyState(
     val recording: Boolean? = null,
     val battery: Int? = null,
     val liveViewEnabled: Boolean? = null,
+    /** 0xD023: the ISO the body uses now (with ISO AUTO the only ISO it reports). */
+    val isoActual: Long? = null,
+    /** 0xD20E battery icon as (lit bars, bar count); null when unknown or not reported. */
+    val batteryBars: Pair<Int, Int>? = null,
+    /** 0xD20E reports USB power. */
+    val externalPower: Boolean = false,
 )
 
 /**
@@ -167,6 +173,9 @@ class SonyCamera(
             recording = props[DPC_RECORDING_STATE]?.current?.let { it == 1L },
             battery = props[DPC_BATTERY]?.current?.toInt()?.takeIf { it in 0..100 },
             liveViewEnabled = props[DPC_LIVE_VIEW_STATUS]?.current?.let { it == 1L },
+            isoActual = props[DPC_ISO_ACTUAL]?.current?.takeIf { it in 1..10_000_000 },
+            batteryBars = props[DPC_BATTERY_INDICATOR]?.current?.let(::batteryBars),
+            externalPower = props[DPC_BATTERY_INDICATOR]?.current?.let { it in 0x10000L..0x1FFFFL } == true,
         )
     }
 
@@ -270,6 +279,8 @@ class SonyCamera(
         const val DPC_SHUTTER = 0xD20D
         const val DPC_COLOR_TEMP = 0xD20F
         const val DPC_BATTERY = 0xD218
+        const val DPC_BATTERY_INDICATOR = 0xD20E
+        const val DPC_ISO_ACTUAL = 0xD023
         const val DPC_RECORDING_STATE = 0xD21D
         const val DPC_ISO = 0xD21E
         const val DPC_LIVE_VIEW_STATUS = 0xD221
@@ -291,6 +302,20 @@ class SonyCamera(
         const val DT_INT128 = 9
         const val DT_UINT128 = 10
         const val DT_STRING = 0xFFFF
+
+        /**
+         * Sony's battery icon (CrBatteryLevel): 1 pre-end, 2..5 = 1/4..4/4, 6..8 = 1/3..3/3; the
+         * same plus 0x10000 on USB power (0x10000 alone: USB power, no level).
+         */
+        fun batteryBars(v: Long): Pair<Int, Int>? {
+            val level = if (v >= 0x10000L) v - 0x10000L + (if (v > 0x10000L) 0 else -1) else v
+            return when (level) {
+                1L -> 0 to 4
+                in 2L..5L -> (level - 1).toInt() to 4
+                in 6L..8L -> (level - 5).toInt() to 3
+                else -> null
+            }
+        }
 
         fun hex(d: ByteArray, from: Int, n: Int): String =
             (from until minOf(d.size, from + n)).joinToString("") { "%02x".format(d[it].toInt() and 0xFF) }
