@@ -9,7 +9,8 @@ import com.opencapture.opencine.multicam.ResourceBudget
 
 /** This app's existing four-camera qualification. Stage validation and admission share it. */
 internal object MultiviewQualificationPolicy {
-    val budget = ResourceBudget(qualifiedEntries = 4)
+    // sony-build: up to six cameras (3 DJI + 2 Sony and one spare); Center stage shows them all.
+    val budget = ResourceBudget(qualifiedEntries = 6)
     val tileCount: Int = requireNotNull(budget.qualifiedEntries) { "Multiview requires a finite app qualification budget" }
 }
 

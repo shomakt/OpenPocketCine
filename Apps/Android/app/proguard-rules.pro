@@ -12,3 +12,13 @@
 # throws (OPENPOCKETCINE-ANDROID-18). Same rules as OpenZCine; bundleRelease verifies the dex.
 -keep class com.google.mlkit.common.internal.MlKitComponentDiscoveryService { *; }
 -keep class * implements com.google.firebase.components.ComponentRegistrar { *; }
+
+# sony-build: JSch loads its ciphers, KEX and MACs by class name from its config table.
+-keep class com.jcraft.jsch.** { *; }
+-dontwarn com.jcraft.jsch.**
+-dontwarn org.bouncycastle.**
+-dontwarn org.newsclub.**
+-dontwarn com.sun.jna.**
+-dontwarn org.apache.logging.log4j.**
+-dontwarn org.slf4j.**
+-dontwarn org.ietf.jgss.**

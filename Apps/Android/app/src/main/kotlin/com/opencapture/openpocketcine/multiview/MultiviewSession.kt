@@ -8,6 +8,9 @@ import com.opencapture.opencine.vocabulary.FoundCamera
 import com.opencapture.opencine.vocabulary.GimbalStickMapping
 
 import com.opencapture.opencine.dji.MultiviewDiscovery
+import com.opencapture.openpocketcine.sony.SonyStore
+import com.opencapture.openpocketcine.sony.SonyTileLink
+import com.opencapture.openpocketcine.sony.isSony
 import com.opencapture.opencine.dji.MultiviewFailure
 import com.opencapture.opencine.dji.MultiviewNetworkStore
 import com.opencapture.opencine.dji.DjiStationCommissioner
@@ -168,6 +171,26 @@ class MultiviewSession(
         /** The tile's picture stream, named for the multicam engine. */
         val stream: StreamID get() = member.stream
         val decoder = HevcDecoder(errorJournal = DiagnosticCenter::logDecoderError)
+        /** sony-build: this tile's Sony PTP/IP link, used while its camera is a Sony body. */
+        val sony = SonyTileLink(app, bind = { path.bindSocket(it) }, log = ::multiviewLog)
+        /** The tile picture's surface; the decoder or the Sony link draws on it. */
+        var tileSurface: Surface? = null
+        /** The Sony link's last record answer and when (elapsed realtime). */
+        @Volatile var sonyRecordReply: Pair<Boolean, Long>? = null
+        val isSonyTile: Boolean get() = camera?.isSony == true
+
+        /** Gives the tile surface to the Sony link ([toSony]) or to the decoder. */
+        fun routeSurface(toSony: Boolean) {
+            val surface = tileSurface
+            if (toSony) {
+                decoder.reset()
+                if (surface != null) decoder.detachSurface(surface)
+                sony.attachSurface(surface)
+            } else {
+                if (surface != null) sony.detachSurface(surface)
+                if (surface != null) decoder.attachSurface(surface)
+            }
+        }
         val scopeBus = com.opencapture.opencine.runtime.ScopeSampleBus()
         val inspectorPreview = com.opencapture.opencine.runtime.InspectorPreviewPipeline(
             scopeBus, { com.opencapture.opencine.runtime.NativeGlBackend.create(it) }, "OpcTileInspector")
@@ -176,7 +199,13 @@ class MultiviewSession(
             state = ::recordState,
             send = { start ->
                 val endpoint = driver
-                if (endpoint == null || endpoint.isClosed) {
+                if (isSonyTile) {
+                    lastCommandAt = SystemClock.elapsedRealtime()
+                    val sent = SystemClock.elapsedRealtime()
+                    val ok = withContext(Dispatchers.IO) { sony.record(start) }
+                    sonyRecordReply = ok to maxOf(sent, SystemClock.elapsedRealtime())
+                    sony.camera != null
+                } else if (endpoint == null || endpoint.isClosed) {
                     false
                 } else {
                     lastCommandAt = SystemClock.elapsedRealtime()
@@ -187,7 +216,7 @@ class MultiviewSession(
                 }
             },
             reply = { since ->
-                responses[RECORD_KEY]?.takeIf { it.second >= since }?.first?.let {
+                if (isSonyTile) sonyRecordReply?.takeIf { it.second >= since }?.first else responses[RECORD_KEY]?.takeIf { it.second >= since }?.first?.let {
                     it.payload.size == 1 && it.payload[0].toInt() == 0
                 }
             },
@@ -384,7 +413,19 @@ class MultiviewSession(
 
         fun claimedInput(): Long = inputOwner
 
-        internal fun recordState() = TileRecordState(
+        internal fun recordState() = if (isSonyTile) TileRecordState(
+            link = sony.camera,
+            controlHost = controlHost != null,
+            connecting = connecting,
+            recovering = recovering,
+            cameraId = camera?.id,
+            shootingMode = -1,
+            recordingBusy = recordingBusy,
+            observation = sony.recordingObservation,
+            recordingAvailable = recordingAvailable,
+            batteryPercent = sony.state.battery ?: -1,
+            model = camera?.model,
+        ) else TileRecordState(
             link = driver,
             controlHost = controlHost != null,
             connecting = connecting,
@@ -416,7 +457,7 @@ class MultiviewSession(
 
         /** The camera's own latest take report on this link (`02/80`), on the elapsed-realtime clock. */
         override val recordReport: MultiviewRecordReport?
-            get() = recordingObservation?.let { MultiviewRecordReport(it.first, it.second) }
+            get() = (if (isSonyTile) sony.recordingObservation else recordingObservation)?.let { MultiviewRecordReport(it.first, it.second) }
 
         /**
          * Longer than any DJI repair's own bound (the UDP rebuild's handshake and station open), so
@@ -440,6 +481,7 @@ class MultiviewSession(
 
         override val autoLUT: MultiviewAutoLUT
             get() {
+                if (isSonyTile) return MultiviewAutoLUT(colorMode = "Sony", conversion = null)
                 val cam = camera
                 val family = cam?.model?.family ?: "pocket"
                 val source = LutLookResolver.resolve(
@@ -452,6 +494,12 @@ class MultiviewSession(
             }
 
         override suspend fun probe(address: String, network: StationNetwork): Boolean {
+            val wanted = member.camera
+            if (wanted != null && wanted.isSony) {
+                val config = SonyStore.find(app, wanted) ?: return false
+                if (config.host.isNotEmpty() && config.host != address) return false
+                return withContext(Dispatchers.IO) { sony.probe(address, config.usesAuthentication) }
+            }
             val local = path.address(network.hotspot) ?: return false
             return MultiviewDiscovery(path).probe(address, local)
         }
@@ -462,6 +510,9 @@ class MultiviewSession(
             expecting: ByteArray?,
             network: StationNetwork,
         ): ByteArray {
+            if (camera.isSony) return openSony(camera, address, expecting)
+            if (sony.camera != null) sony.close()
+            routeSurface(toSony = false)
             driver?.close()
             driver = null
             controlLinkUp = false
@@ -516,7 +567,40 @@ class MultiviewSession(
             return proven
         }
 
+        private suspend fun openSony(camera: FoundCamera, address: String, expecting: ByteArray?): ByteArray {
+            driver?.close()
+            driver = null
+            controlLinkUp = false
+            recovery.reset()
+            responses.clear()
+            recordingObservation = null
+            sonyRecordReply = null
+            publishing = false
+            previewStarted = null
+            hasPicture = false
+            routeSurface(toSony = true)
+            report(MultiviewLinkStatus.OPENING)
+            val config = SonyStore.find(app, camera)
+                ?: throw MultiviewFailure.Message("This Sony camera is not saved on this phone any more.")
+            val proven = withContext(Dispatchers.IO) { withTimeout(SONY_OPEN_MS) { sony.open(config, address, expecting) } }
+            multiviewLog("multiview: sony ${config.model} opened at $address")
+            return proven
+        }
+
         override suspend fun startPreview(camera: FoundCamera) {
+            if (camera.isSony) {
+                if (sony.camera == null) throw CancellationException("sony link closed")
+                controlLinkUp = true
+                report(MultiviewLinkStatus.CONTROLLING)
+                sony.startPreview {
+                    hasPicture = true
+                    report(MultiviewLinkStatus.LIVE)
+                }
+                publishing = true
+                previewStarted = SystemClock.elapsedRealtime()
+                if (!hasPicture) report(MultiviewLinkStatus.AWAITING_PICTURE)
+                return
+            }
             val driver = driver ?: throw CancellationException("multiview link closed")
             withContext(Dispatchers.IO) { driver.completeRegistration() }
             controlLinkUp = true
@@ -566,9 +650,24 @@ class MultiviewSession(
         }
 
         override fun close() {
+            sony.close()
             driver?.close()
             driver = null
             controlLinkUp = false
+        }
+
+        /** The Sony link's repair: a dead session or a frozen picture rejoins. */
+        private fun repairSony(context: MultiviewRepairContext): MultiviewRepairStep {
+            val now = SystemClock.elapsedRealtime()
+            val fresh = sony.lastFrameAt > 0L && now - sony.lastFrameAt < SONY_STALL_MS
+            context.observeHealth(sony.isOpen && fresh)
+            val started = previewStarted ?: return MultiviewRepairStep.Handled
+            val dead = !sony.isOpen || sony.failed != null
+            val frozen = if (sony.lastFrameAt > 0L) !fresh else now - started > SONY_FIRST_PICTURE_MS
+            if (!dead && !frozen) return MultiviewRepairStep.Healthy
+            multiviewLog("multiview: sony repair dead=$dead frozen=$frozen error=${sony.failed}")
+            report(MultiviewLinkStatus.RECONNECTING)
+            return MultiviewRepairStep.Repair { MultiviewRepairResult.Rejoin }
         }
 
         internal fun sendEnable(driver: DatalinkDriver, camera: FoundCamera) {
@@ -579,6 +678,7 @@ class MultiviewSession(
 
         /** DJI's feed watchdog ladder on this tile's own link, once a second while it publishes. */
         override fun repair(context: MultiviewRepairContext): MultiviewRepairStep {
+            if (isSonyTile) return repairSony(context)
             val driver = driver ?: return MultiviewRepairStep.Handled
             val now = SystemClock.elapsedRealtime()
             fun age(at: Long?): Double? = at?.takeIf { it > 0L }?.let { (now - it) / 1000.0 }
@@ -679,6 +779,9 @@ class MultiviewSession(
 
         /** What the tile itself drops when the stage removes its member (the stage clears the member). */
         internal fun clearLocal() {
+            sony.clear()
+            sonyRecordReply = null
+            routeSurface(toSony = false)
             recovery.reset()
             foregroundRepairAt = null
             settings = CameraStatus()
@@ -724,9 +827,9 @@ class MultiviewSession(
         coordinator = MultiviewCoordinator(
             links = tiles,
             members = tiles.map { it.member },
-            policy = MultiviewCameraPolicy.dji,
-            commissioner = commissioner,
-            scanner = BleScanner(scanner),
+            policy = sonyAwarePolicy(MultiviewCameraPolicy.dji),
+            commissioner = SonyAwareCommissioner(commissioner),
+            scanner = SonyAwareScanner(app, BleScanner(scanner)),
             hostPath = path,
             describe = commissioner::record,
             journal = MultiviewJournalStorage(load = { MultiviewStageStore.load(app) }, save = saveStage),
@@ -913,11 +1016,14 @@ class MultiviewSession(
     // --- Tile surfaces --------------------------------------------------------------------------------
 
     fun attachTileSurface(tile: Tile, surface: Surface) {
-        tile.decoder.attachSurface(surface)
+        tile.tileSurface = surface
+        if (tile.isSonyTile) tile.sony.attachSurface(surface) else tile.decoder.attachSurface(surface)
         tile.surfaceMounted = true
     }
 
     fun detachTileSurface(tile: Tile, surface: Surface) {
+        if (tile.tileSurface === surface) tile.tileSurface = null
+        tile.sony.detachSurface(surface)
         tile.decoder.detachSurface(surface)
         if (tile.liveModel == null) tile.surfaceMounted = false
     }
@@ -934,11 +1040,20 @@ class MultiviewSession(
         override fun lutChanged(slot: Int) = tiles[slot].updateLUT()
 
         override fun openCameraSettings(slot: Int) {
+            if (tiles[slot].isSonyTile) return
             openControls(tiles[slot])
         }
 
         override fun cameraSettings(slot: Int): MultiviewCameraSettingsState? {
             val tile = tiles[slot]
+            if (tile.isSonyTile) {
+                if (tile.sony.camera == null) return null
+                return MultiviewCameraSettingsState(
+                    categories = com.opencapture.openpocketcine.sony.SonySettings.categories,
+                    recording = tile.sony.state.recording == true,
+                    note = tile.sony.note,
+                )
+            }
             val camera = tile.camera ?: return null
             val controls = tile.controlsModel ?: return null
             // The editor's own status and note, as before the shared popup and as on iOS: the
@@ -954,6 +1069,7 @@ class MultiviewSession(
         /** Only Pocket knows the tile's own datalink is open and its Live View is not borrowed. */
         override fun admitsControls(slot: Int): Boolean {
             val tile = tiles[slot]
+            if (tile.isSonyTile) return tile.sony.isOpen
             return tile.driver?.let { !it.isClosed && !it.isRebuilding } == true && tile.liveModel == null
         }
 
@@ -969,7 +1085,11 @@ class MultiviewSession(
         @Composable
         override fun SettingsControls(
             slot: Int, category: MultiviewSettingsCategory, locked: Boolean, maxHeight: Float, close: () -> Unit,
-        ) = MultiviewSettingsControls(tiles[slot], category, locked, maxHeight, close)
+        ) = if (tiles[slot].isSonyTile) {
+            com.opencapture.openpocketcine.sony.SonySettingsControls(tiles[slot].sony, category, maxHeight)
+        } else {
+            MultiviewSettingsControls(tiles[slot], category, locked, maxHeight, close)
+        }
 
         @Composable
         override fun LiveView(slot: Int, exit: () -> Unit) = MultiviewBorrowedLiveView(tiles[slot], exit)
@@ -980,6 +1100,8 @@ class MultiviewSession(
 
         override fun openLiveView(slot: Int): Boolean {
             val tile = tiles[slot]
+            // sony-build: a Sony tile has no borrowed DJI Live View; its picture stays on the stage.
+            if (tile.isSonyTile) return false
             val camera = tile.camera ?: return false
             val model = AppModel(app, borrowing = tile.decoder, teleprompter = appModel?.teleprompter)
             model.session.updateMultiview(camera, tile.driver, tile.latestSettings)
@@ -1031,7 +1153,8 @@ class MultiviewSession(
         }
 
         /** A tile repairs only while its link is open and a surface shows its picture. */
-        override fun showsPicture(slot: Int): Boolean = tiles[slot].let { it.driver != null && it.surfaceMounted }
+        override fun showsPicture(slot: Int): Boolean =
+            tiles[slot].let { (it.driver != null || (it.isSonyTile && it.sony.camera != null)) && it.surfaceMounted }
 
         override fun log(line: String) = multiviewLog(line)
     }
@@ -1042,6 +1165,9 @@ class MultiviewSession(
         private const val RECORD_KEY = (0x02 shl 8) or 0x02
         private const val STATION_OPEN_MS = 15_000L
         private const val SUBSCRIBE_SETTLE_MS = 150L
+        private const val SONY_OPEN_MS = 30_000L
+        private const val SONY_STALL_MS = 6_000L
+        private const val SONY_FIRST_PICTURE_MS = 15_000L
     }
 }
 

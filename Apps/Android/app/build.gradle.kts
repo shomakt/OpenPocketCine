@@ -121,8 +121,8 @@ android {
         // profileable from the shell, installs beside release and debug.
         create("perf") {
             initWith(getByName("release"))
-            applicationIdSuffix = ".perf"
-            versionNameSuffix = "-perf"
+            applicationIdSuffix = ".sony"
+            versionNameSuffix = "-sony"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
         }
@@ -325,6 +325,8 @@ dependencies {
     implementation(libs.media3.exoplayer)
     implementation(libs.media3.ui)
     implementation(libs.okhttp)
+    // Sony Access Authentication: PTP/IP through an SSH tunnel (sony-build).
+    implementation(libs.jsch)
     implementation(libs.mlkit.face.detection)
     // The shared reporting adapter: appkit's reporting sink, transport and problem report upload on
     // the Sentry SDK (sentry-android comes with it, at the version OpenCine pins).

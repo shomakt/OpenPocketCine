@@ -1,0 +1,225 @@
+package com.opencapture.openpocketcine.sony
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.Surface
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * One Sony body's link for a Multiview tile (or the Sony test screen): the PTP/IP session, a
+ * live-view thread that draws the camera's JPEG frames onto the tile's surface, and a property
+ * poll that feeds [state] and the record report. Main-thread state; the worker is one thread.
+ */
+/** Whether a Sony PTP/IP (or, with authentication, SSH) service answers at [address]. A TCP connect only. */
+fun sonyProbe(bind: (Socket) -> Unit, address: String, authenticated: Boolean, timeoutMs: Int = 600): Boolean = runCatching {
+    Socket().use { s ->
+        bind(s)
+        s.connect(InetSocketAddress(address, if (authenticated) SonySshTunnel.SSH_PORT else PtpIp.PORT), timeoutMs)
+        true
+    }
+}.getOrDefault(false)
+
+class SonyTileLink(
+    private val app: Context,
+    /** Binds a socket to the shared Wi-Fi (Multiview's path); identity by default. */
+    private val bind: (Socket) -> Unit = {},
+    private val log: (String) -> Unit = { Log.i(TAG, it) },
+) {
+    @Volatile var camera: SonyCamera? = null
+        private set
+
+    var state by mutableStateOf(SonyState())
+        private set
+    var hasPicture by mutableStateOf(false)
+        private set
+    var note by mutableStateOf<String?>(null)
+
+    /** The recording flag the camera last reported and when (elapsed realtime). */
+    @Volatile var recordingObservation: Pair<Boolean, Long>? = null
+        private set
+    @Volatile var lastFrameAt: Long = 0L
+        private set
+    @Volatile var frames: Long = 0L
+        private set
+    @Volatile var failed: String? = null
+        private set
+    /** Picture size of the last frame (for Fit/Fill). */
+    @Volatile var pictureWidth = 1024
+        private set
+    @Volatile var pictureHeight = 576
+        private set
+
+    private val surfaceLock = Any()
+    private var surface: Surface? = null
+    private var worker: Thread? = null
+    @Volatile private var running = false
+    private val main = Handler(Looper.getMainLooper())
+
+    val isOpen: Boolean get() = camera?.isOpen == true
+
+    fun attachSurface(next: Surface?) = synchronized(surfaceLock) { surface = next }
+
+    fun detachSurface(expected: Surface) = synchronized(surfaceLock) { if (surface === expected) surface = null }
+
+    val hasSurface: Boolean get() = synchronized(surfaceLock) { surface != null }
+
+    /** Whether a Sony PTP/IP (or SSH, with authentication) service answers at [address]. */
+    fun probe(address: String, authenticated: Boolean, timeoutMs: Int = 600): Boolean =
+        sonyProbe(bind, address, authenticated, timeoutMs)
+
+    /**
+     * Opens the camera at [address] (blocking; call on IO). Returns the body's identity (its
+     * PTP/IP GUID). Throws when nothing answers or another body answers than [expecting].
+     */
+    fun open(config: SonyCameraConfig, address: String, expecting: ByteArray?): ByteArray {
+        close()
+        failed = null
+        val cam = SonyCamera(config, address, bind, SonyStore.installGuid(app), log)
+        val identity = cam.connect()
+        if (expecting != null && !identity.contentEquals(expecting)) {
+            cam.close()
+            throw java.io.IOException("Another Sony camera answered at $address.")
+        }
+        if (config.usesAuthentication && config.hostKey.isEmpty() && cam.hostKey.isNotEmpty()) {
+            SonyStore.upsert(app, config.copy(hostKey = cam.hostKey, host = config.host.ifEmpty { address }))
+        } else if (config.host.isEmpty()) {
+            SonyStore.upsert(app, config.copy(host = address))
+        }
+        camera = cam
+        publish(cam.refresh())
+        return identity
+    }
+
+    /** Starts the live-view and property threads on the open camera. */
+    fun startPreview(onFirstPicture: () -> Unit) {
+        val cam = camera ?: throw java.io.IOException("Sony link closed")
+        running = true
+        val t = Thread({ loop(cam, onFirstPicture) }, "SonyLiveView")
+        t.isDaemon = true
+        worker = t
+        t.start()
+    }
+
+    private fun loop(cam: SonyCamera, onFirstPicture: () -> Unit) {
+        var lastPoll = 0L
+        var reuse: Bitmap? = null
+        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+        var misses = 0
+        try {
+            cam.startLiveView()
+            while (running && camera === cam && cam.isOpen) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPoll >= POLL_MS) {
+                    lastPoll = now
+                    val s = cam.refresh()
+                    main.post { if (camera === cam) publish(s) }
+                }
+                val jpeg = cam.liveViewJpeg()
+                if (jpeg == null) {
+                    misses++
+                    Thread.sleep(if (misses > 20) 200 else 50)
+                    continue
+                }
+                misses = 0
+                val options = BitmapFactory.Options().apply {
+                    inMutable = true
+                    inBitmap = reuse
+                }
+                val bitmap = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, options) }.getOrNull()
+                    ?: runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
+                    ?: continue
+                reuse = bitmap
+                pictureWidth = bitmap.width
+                pictureHeight = bitmap.height
+                if (draw(bitmap, paint)) {
+                    lastFrameAt = SystemClock.elapsedRealtime()
+                    frames++
+                    if (frames == 1L || !hasPicture) main.post { if (camera === cam) { hasPicture = true; onFirstPicture() } }
+                }
+            }
+        } catch (_: InterruptedException) {
+        } catch (e: Exception) {
+            failed = e.message ?: e.javaClass.simpleName
+            log("sony: live view stopped: ${e.javaClass.simpleName} ${e.message}")
+        }
+    }
+
+    private fun draw(bitmap: Bitmap, paint: Paint): Boolean = synchronized(surfaceLock) {
+        val target = surface ?: return false
+        if (!target.isValid) return false
+        val canvas: Canvas = runCatching { target.lockHardwareCanvas() }.getOrNull()
+            ?: runCatching { target.lockCanvas(null) }.getOrNull()
+            ?: return false
+        try {
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(bitmap, null, Rect(0, 0, canvas.width, canvas.height), paint)
+        } finally {
+            runCatching { target.unlockCanvasAndPost(canvas) }
+        }
+        true
+    }
+
+    private fun publish(s: SonyState) {
+        state = s
+        s.recording?.let { recordingObservation = it to SystemClock.elapsedRealtime() }
+    }
+
+    /** Runs one control call on the camera off the main thread; refreshes [state] after. */
+    fun control(label: String, block: (SonyCamera) -> Unit) {
+        val cam = camera ?: return
+        Thread({
+            val result = runCatching { block(cam) }
+            val s = runCatching { cam.refresh() }.getOrNull()
+            main.post {
+                if (camera !== cam) return@post
+                s?.let(::publish)
+                note = result.exceptionOrNull()?.let { "$label: ${it.message ?: "refused"}" }
+            }
+        }, "SonyControl").start()
+    }
+
+    /** Record start/stop on the camera (blocking). True when the camera accepted it. */
+    fun record(start: Boolean): Boolean {
+        val cam = camera ?: return false
+        val ok = runCatching { cam.setRecording(start) }.getOrDefault(false)
+        val s = runCatching { cam.refresh() }.getOrNull()
+        if (s != null) main.post { if (camera === cam) publish(s) }
+        return ok
+    }
+
+    fun close() {
+        running = false
+        worker?.interrupt()
+        worker = null
+        camera?.close()
+        camera = null
+        hasPicture = false
+        frames = 0
+        lastFrameAt = 0L
+        recordingObservation = null
+    }
+
+    fun clear() {
+        close()
+        state = SonyState()
+        note = null
+    }
+
+    companion object {
+        private const val TAG = "SonyLink"
+        private const val POLL_MS = 700L
+    }
+}

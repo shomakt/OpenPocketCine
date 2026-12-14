@@ -21,6 +21,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.viewinterop.AndroidView
 import com.opencapture.opencine.appkit.MultiviewNetworkSetup
 import com.opencapture.opencine.core.StationNetwork
@@ -45,7 +48,27 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
         session.appModel = model
         onDispose { if (session.appModel === model) session.appModel = null }
     }
-    com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
+    // sony-build: the shared stage plus Pocket's Sony cameras screen (saved bodies join the Add list).
+    var sonyOpen by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {
+        com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
+        androidx.compose.material3.SmallFloatingActionButton(
+            onClick = { sonyOpen = true },
+            containerColor = androidx.compose.ui.graphics.Color(0xCC1E2124),
+            contentColor = androidx.compose.ui.graphics.Color(0xFFFF6F61),
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
+        ) { androidx.compose.material3.Text("SONY", fontSize = 11.sp) }
+    }
+    if (sonyOpen) {
+        com.opencapture.openpocketcine.sony.SonyCamerasDialog(
+            bind = { session.path.bindSocket(it) },
+            subnet = { session.path.addressWithPrefix() },
+            onClose = {
+                sonyOpen = false
+                session.scan()
+            },
+        )
+    }
 }
 
 /** The borrowed Live View over the stage; its own return button and Back go back to the stage. */
@@ -107,7 +130,10 @@ internal fun TileFeed(session: MultiviewSession, tile: MultiviewSession.Tile, fi
     }
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds(), contentAlignment = Alignment.Center) {
         // Reading `hasPicture` recomposes once the coded raster is known.
-        val ratio = tile.hasPicture.let { tile.decoder.pictureAspect.toFloat() }
+        val ratio = tile.hasPicture.let {
+            if (tile.isSonyTile) tile.sony.pictureWidth.toFloat() / tile.sony.pictureHeight.coerceAtLeast(1)
+            else tile.decoder.pictureAspect.toFloat()
+        }
         val width: Dp = if (fill) maxOf(maxWidth, maxHeight * ratio) else maxWidth
         val height: Dp = if (fill) maxOf(maxHeight, maxWidth / ratio) else maxHeight
         key(gpuFailed) {
