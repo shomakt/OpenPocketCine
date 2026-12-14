@@ -45,6 +45,13 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
         session.appModel = model
         onDispose { if (session.appModel === model) session.appModel = null }
     }
+    // While Multiview is open the phone must not freeze the app in the background (HONOR froze it
+    // ~5 s after leaving: pictures stalled, Pockets needed a minute-long rejoin).
+    val keepAliveContext = LocalContext.current.applicationContext
+    DisposableEffect(session) {
+        MultiviewKeepAlive.start(keepAliveContext)
+        onDispose { MultiviewKeepAlive.stop(keepAliveContext) }
+    }
     com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)
 }
 
