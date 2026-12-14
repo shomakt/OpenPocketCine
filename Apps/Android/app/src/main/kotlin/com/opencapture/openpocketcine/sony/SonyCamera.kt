@@ -333,15 +333,17 @@ class SonyCamera(
         const val DT_STRING = 0xFFFF
 
         /**
-         * Sony's battery icon (CrBatteryLevel): 1 pre-end, 2..5 = 1/4..4/4, 6..8 = 1/3..3/3; the
-         * same plus 0x10000 on USB power (0x10000 alone: USB power, no level).
+         * Sony's battery icon over PTP/IP: one above the Remote SDK's CrBatteryLevel, so 2 pre-end,
+         * 3..6 = 1/4..4/4, 7..9 = 1/3..3/3; the same plus 0x10000 on USB power (0x10000 alone: USB
+         * power, no level). Measured: A7 IV reads 4 while its screen shows 2 of 4 bars, A7S III reads
+         * 6 on a full battery (the SDK numbering showed them as 3/4 and 1/3).
          */
         fun batteryBars(v: Long): Pair<Int, Int>? {
-            val level = if (v >= 0x10000L) v - 0x10000L + (if (v > 0x10000L) 0 else -1) else v
+            val level = if (v > 0x10000L) v - 0x10000L else v
             return when (level) {
-                1L -> 0 to 4
-                in 2L..5L -> (level - 1).toInt() to 4
-                in 6L..8L -> (level - 5).toInt() to 3
+                2L -> 0 to 4
+                in 3L..6L -> (level - 2).toInt() to 4
+                in 7L..9L -> (level - 6).toInt() to 3
                 else -> null
             }
         }
