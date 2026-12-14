@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -260,12 +262,36 @@ private fun SonyTestPanel(config: SonyCameraConfig, bind: (Socket) -> Unit, onBa
             connecting = false
         }
     }
+    val s = link.state
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("${config.name} test", color = Color.White, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            // Connect/REC sit beside the title: in landscape a full-width preview would push them off screen.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (link.camera == null) {
+                    Button(enabled = !connecting, onClick = ::connect) { Text(if (connecting) "Connecting…" else "Connect") }
+                } else {
+                    Button(
+                        onClick = {
+                            val start = s.recording != true
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { link.record(start) }
+                                if (!ok) link.note = "REC: the camera did not confirm"
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = if (s.recording == true) Color.DarkGray else Coral),
+                    ) { Text(if (s.recording == true) "■ Stop" else "● REC") }
+                    OutlinedButton(onClick = { link.clear(); status = "Disconnected" }) { Text("Disconnect") }
+                }
+            }
             TextButton(onClick = onBack) { Text("Back", color = Coral) }
         }
-        Box(Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black)) {
+        // At most ~45 % of the screen height, so the status and settings stay reachable in landscape.
+        val maxPreviewWidth = (LocalConfiguration.current.screenHeightDp * 0.45f * 16f / 9f).dp
+        Box(
+            Modifier.align(Alignment.CenterHorizontally).widthIn(max = maxPreviewWidth).fillMaxWidth()
+                .aspectRatio(16f / 9f).background(Color.Black),
+        ) {
             AndroidView(factory = { ctx ->
                 TextureView(ctx).apply {
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -285,29 +311,11 @@ private fun SonyTestPanel(config: SonyCameraConfig, bind: (Socket) -> Unit, onBa
                 }
             }, modifier = Modifier.fillMaxSize())
         }
-        val s = link.state
         Text(
             "$status  ·  ${fps} fps" + (s.battery?.let { "  ·  battery $it%" } ?: "") +
                 when (s.recording) { true -> "  ·  ● REC"; false -> "  ·  standby"; null -> "" },
             color = if (s.recording == true) Coral else Color.White, fontSize = 13.sp,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (link.camera == null) {
-                Button(enabled = !connecting, onClick = ::connect) { Text(if (connecting) "Connecting…" else "Connect") }
-            } else {
-                Button(
-                    onClick = {
-                        val start = s.recording != true
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { link.record(start) }
-                            if (!ok) link.note = "REC: the camera did not confirm"
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (s.recording == true) Color.DarkGray else Coral),
-                ) { Text(if (s.recording == true) "■ Stop" else "● REC") }
-                OutlinedButton(onClick = { link.clear(); status = "Disconnected" }) { Text("Disconnect") }
-            }
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (c in SonySettings.categories) {
                 FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c.title) })
