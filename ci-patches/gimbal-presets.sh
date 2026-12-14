@@ -28,6 +28,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
     private val gimbalPresetPrefs = appContext.getSharedPreferences("openpocketcine.gimbal-presets", Context.MODE_PRIVATE)
     private val _gimbalPresets = MutableStateFlow<List<GimbalWaypoint?>>(List(GIMBAL_PRESET_COUNT) { null })
     private var gimbalPresetCameraId: String? = null
+    private var gimbalPresetZoomJob: kotlinx.coroutines.Job? = null
     private val _gimbalPresetPace = MutableStateFlow(gimbalPresetPrefs.getInt("pace", 1).coerceIn(0, 2))
     val gimbalPresetPace: StateFlow<Int> = _gimbalPresetPace.asStateFlow()
     /** Last preset stored or recalled on this camera: the bar highlights it. */
@@ -84,7 +85,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         gimbalPresetPrefs.edit().putString("$id#$index", "${pose.yawDeg},${pose.pitchDeg},${pose.zoom},$nat").apply()
         _gimbalPresets.value = _gimbalPresets.value.toMutableList().also { it[index] = pose }
         markGimbalPresetActive(id, index)
-        _controlNote.value = "Preset ${index + 1} saved"
+        _controlNote.value = "Preset ${index + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
         Log.i(TAG, "gimbal-preset: save ${index + 1} camera=$id $pose")
     }
 
@@ -107,15 +108,35 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         // native program's zoom leg refuses or drops out on missing lens feedback, which left
         // presets recalling only pan and tilt. The program then moves pan/tilt alone.
         val zoom = target.zoom
+        val lensBefore = _zoomReadout.value
         val zoomChange = supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
             kotlin.math.abs(zoom - _zoomReadout.value) > 0.05
         if (zoomChange) {
-            if (CamFov.chipWrite(zoom) != null) setZoom(zoom) else setZoomSlider(zoom)
+            applyGimbalPresetZoom(zoom)
         }
         val program = GimbalProgram(a = from, b = target.copy(zoom = from.zoom), durationAB = seconds)
         connectedCamera?.id?.let { markGimbalPresetActive(it, index) }
         Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
         runProgrammedMove(program, quick = true)
+        // A zoom write sent while the gimbal program starts can be dropped by the body (seen on
+        // the Pocket 4P): once the leg is over, write the preset zoom again if the lens is off.
+        gimbalPresetZoomJob?.cancel()
+        gimbalPresetZoomJob = if (!supportsZoom || !zoom.isFinite() || zoom < 1.0) null else scope.launch {
+            delay(600)
+            // Only while the lens still sits where it was: an operator zoom in between wins.
+            fun dropped() = kotlin.math.abs(zoom - _zoomReadout.value) > 0.05 && kotlin.math.abs(lensBefore - _zoomReadout.value) <= 0.05
+            if (dropped() && !_gimbalMoveRunning.value) applyGimbalPresetZoom(zoom)
+            delay((seconds * 1000).toLong() + 400)
+            while (_gimbalMoveRunning.value) delay(200)
+            if (dropped()) {
+                Log.i(TAG, "gimbal-preset: zoom again ${CamFov.displayLabel(zoom)} (lens ${CamFov.displayLabel(_zoomReadout.value)})")
+                applyGimbalPresetZoom(zoom)
+            }
+        }
+    }
+
+    private fun applyGimbalPresetZoom(zoom: Double) {
+        if (CamFov.chipWrite(zoom) != null) setZoom(zoom) else setZoomSlider(zoom)
     }
 
     private fun markGimbalPresetActive(id: String, index: Int) {
