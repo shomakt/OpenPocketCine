@@ -265,7 +265,14 @@ class SonyTileLink(
     private fun publish(s: SonyState) {
         state = s
         s.recording?.let { recordingObservation = it to SystemClock.elapsedRealtime() }
+        val rec = s.recording == true
+        if (rec && recordingSince == null) recordingSince = SystemClock.elapsedRealtime()
+        if (!rec) recordingSince = null
     }
+
+    /** When this camera was first seen recording (elapsed realtime); null while it is not. */
+    @Volatile var recordingSince: Long? = null
+        private set
 
     /** A note a control block leaves for [control] to show when it succeeds. */
     @Volatile private var pendingNote: String? = null

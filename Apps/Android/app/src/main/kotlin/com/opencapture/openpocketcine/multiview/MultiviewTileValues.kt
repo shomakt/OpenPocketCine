@@ -82,7 +82,8 @@ internal fun multiviewStageReadouts(settings: CameraStatus): List<MultiviewReado
 internal fun MultiviewSession.tileReadings(index: Int): MultiviewTileReadings? {
     val tile = tiles[index]
     val camera = tile.camera ?: return null
-    if (tile.isSonyTile) return sonyTileReadings(camera.name, camera.model.name, tile.sony.state, tile.sony.hasPicture, tile.sony.signalLine())
+    if (tile.isSonyTile) return sonyTileReadings(camera.name, camera.model.name, tile.sony.state, tile.sony.hasPicture, tile.sony.signalLine(),
+        tile.sony.recordingSince?.let { ((android.os.SystemClock.elapsedRealtime() - it) / 1000).toInt() })
     val power = tile.control.current.power
     val readouts = multiviewTileReadouts(
         index, camera.name, camera.model.name, tile.settings, tile.timecodeReadout,
@@ -125,9 +126,17 @@ internal fun sonyStageReadouts(state: com.opencapture.openpocketcine.sony.SonySt
     )
 }
 
+/** Movie time left on the card, "2h59m" / "12m"; "CARD FULL" at zero. */
+internal fun sonyMediaLabel(seconds: Long): String = when {
+    seconds <= 0L -> "CARD FULL"
+    seconds >= 3600L -> "%dh%02dm".format(seconds / 3600, (seconds % 3600) / 60)
+    else -> "${seconds / 60}m"
+}
+
 internal fun sonyTileReadings(
     name: String, model: String, state: com.opencapture.openpocketcine.sony.SonyState, hasPicture: Boolean,
     signal: String = "",
+    recordingSeconds: Int? = null,
 ): MultiviewTileReadings {
     val now = com.opencapture.opencine.core.MonotonicInstant.now()
     val battery = when {
@@ -148,8 +157,9 @@ internal fun sonyTileReadings(
         ) else com.opencapture.opencine.core.ObservedValue.unknown,
     )
     return MultiviewTileReadings(
-        name = name, model = model, format = "Sony", storage = signal.ifEmpty { MultiviewTally.UNAVAILABLE },
-        timecode = null, readouts = sonyStageReadouts(state), recordingSeconds = null, power = power,
+        name = name, model = model, format = "Sony", storage = listOfNotNull(signal.ifEmpty { null }, state.mediaSeconds?.let(::sonyMediaLabel))
+            .joinToString("  ").ifEmpty { MultiviewTally.UNAVAILABLE },
+        timecode = null, readouts = sonyStageReadouts(state), recordingSeconds = recordingSeconds, power = power,
         hasPicture = hasPicture,
     )
 }

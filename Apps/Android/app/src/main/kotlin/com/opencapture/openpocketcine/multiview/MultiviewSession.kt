@@ -413,6 +413,9 @@ class MultiviewSession(
 
         fun claimedInput(): Long = inputOwner
 
+        /** The camera's own recording state as last reported; null until known. */
+        fun recordingNow(): Boolean? = if (isSonyTile) sony.state.recording else recordingObservation?.first
+
         internal fun recordState() = if (isSonyTile) TileRecordState(
             link = sony.camera,
             controlHost = controlHost != null,
@@ -1014,7 +1017,52 @@ class MultiviewSession(
      * outcome on its own tile. A partial result is never compensated; stopping a camera that
      * started is a separate operator action.
      */
-    suspend fun record(plan: RecordPlan, together: Boolean) = coordinator.record(plan, together)
+    suspend fun record(plan: RecordPlan, together: Boolean) {
+        // sony-build: every camera gets its command at once (the plan runs them in parallel); here we
+        // time each camera's confirmation, mark a camera that has not followed after 2 s and log the spread.
+        val start = plan.direction == com.opencapture.opencine.multicam.RecordDirection.START
+        val t0 = SystemClock.elapsedRealtime()
+        val targets = tiles.filter { it.camera != null && it.recordingAvailable && it.recordingNow() != start }
+        if (targets.isNotEmpty()) scope.launch { watchRecord(targets, start, t0) }
+        coordinator.record(plan, together)
+    }
+
+    /** Last group record timing, for the log and diagnostics: "A 310 ms, B 420 ms · spread 110 ms". */
+    var lastRecordTiming: String? = null
+        private set
+
+    private suspend fun watchRecord(targets: List<Tile>, start: Boolean, t0: Long) {
+        val at = HashMap<Int, Long>()
+        var warned = false
+        while (true) {
+            val now = SystemClock.elapsedRealtime()
+            for (t in targets) if (t.index !in at && t.recordingNow() == start) at[t.index] = now - t0
+            if (at.size == targets.size || now - t0 > 10_000L) break
+            if (!warned && now - t0 >= 2_000L) {
+                warned = true
+                for (t in targets) if (t.index !in at) {
+                    t.recordingNote = if (start) "Did not start in 2 s · check camera" else "Did not stop in 2 s · check camera"
+                }
+            }
+            delay(50)
+        }
+        val parts = targets.joinToString(", ") { t -> "${t.camera?.name ?: "slot ${t.index}"} " + (at[t.index]?.let { "$it ms" } ?: "no confirmation") }
+        val spread = if (at.size >= 2) at.values.max() - at.values.min() else 0L
+        lastRecordTiming = "$parts · spread $spread ms"
+        multiviewLog("multiview: rec ${if (start) "start" else "stop"} confirmed: $lastRecordTiming")
+    }
+
+    /** Sets every connected Sony body's clock from the tablet's (DJI takes its time from the phone link). */
+    fun syncSonyClocks(): Int {
+        var n = 0
+        val now = java.time.LocalDateTime.now()
+        for (t in tiles) if (t.isSonyTile && t.sony.camera != null) {
+            n++
+            t.sony.control("Clock") { it.setClock(now) }
+        }
+        multiviewLog("multiview: clock sync sent to $n Sony camera(s)")
+        return n
+    }
 
     fun remove(tile: Tile): Boolean = coordinator.remove(tile.index)
 

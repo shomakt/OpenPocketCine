@@ -75,6 +75,24 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
             modifier = if (landscape) Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 118.dp)
             else Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 12.dp),
         ) { androidx.compose.material3.Text("SONY", fontSize = 11.sp) }
+        // Sets every connected Sony body's clock from the tablet (Sony has no timecode over PTP/IP).
+        if (session.sonyFullSlot == null && session.tiles.none { it.liveModel != null } &&
+            session.tiles.any { it.isSonyTile && it.sony.camera != null }) {
+            val ctx = LocalContext.current
+            androidx.compose.material3.SmallFloatingActionButton(
+                onClick = {
+                    val n = session.syncSonyClocks()
+                    android.widget.Toast.makeText(ctx, "Clock set on $n Sony camera(s) from the tablet", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                containerColor = androidx.compose.ui.graphics.Color(0xCC1E2124),
+                contentColor = androidx.compose.ui.graphics.Color.White,
+                modifier = if (landscape) Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 166.dp)
+                else Modifier.align(Alignment.BottomStart).padding(start = 64.dp, bottom = 12.dp),
+            ) { androidx.compose.material3.Text("CLK", fontSize = 11.sp) }
+        }
+        if (session.sonyFullSlot == null && session.tiles.none { it.liveModel != null }) {
+            MultiviewAlertStrip(session, Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
+        }
         // Shown only while that tile is still a Sony camera (removed or swapped: gone).
         session.sonyFullSlot?.let { session.tiles[it] }?.takeIf { it.isSonyTile }?.let { tile ->
             SonyFullView(tile) { session.sonyFullSlot = null }

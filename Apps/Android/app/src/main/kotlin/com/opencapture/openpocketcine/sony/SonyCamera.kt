@@ -44,6 +44,8 @@ data class SonyState(
     val focusArea: SonyProp? = null,
     /** 0xD213: true while the body reports focus achieved; null until reported. */
     val focusFound: Boolean? = null,
+    /** 0xD24A/0xD258: movie time left on the card slots in seconds (the larger); null when not reported. */
+    val mediaSeconds: Long? = null,
 )
 
 /**
@@ -189,6 +191,8 @@ class SonyCamera(
             focusMode = props[DPC_FOCUS_MODE],
             focusArea = props[DPC_FOCUS_AREA],
             focusFound = props[DPC_FOCUS_FOUND]?.current?.let { it == 2L },
+            mediaSeconds = listOfNotNull(props[DPC_SLOT1_TIME]?.current, props[DPC_SLOT2_TIME]?.current)
+                .filter { it in 0L..0xFFFFFFF0L }.maxOrNull(),
         )
     }
 
@@ -253,6 +257,18 @@ class SonyCamera(
 
     /** Manual focus drive (0xD2D1): negative steps toward Near, positive toward Far, 1..7 per call. */
     fun manualFocus(steps: Int) = controlValue(DPC_MF_ADJUST, steps.coerceIn(-7, 7).toLong(), DT_INT16)
+
+    /**
+     * Sets the camera clock (0xD223, write-only string "YYYYMMDDThhmmss.0", local time) from [at].
+     * Sony bodies take the digits as their local clock, like libgphoto2's "datetime".
+     */
+    fun setClock(at: java.time.LocalDateTime) {
+        val p = ptp ?: throw IOException("closed")
+        val text = "%04d%02d%02dT%02d%02d%02d.0".format(at.year, at.monthValue, at.dayOfMonth, at.hour, at.minute, at.second)
+        val r = p.transact(OC_SDIO_SET_EXT_DEVICE_PROP_VALUE, intArrayOf(DPC_DATE_TIME, 1), encodeString(text))
+        check(r, "set clock")
+        log("sony: clock set to $text")
+    }
 
     fun setFocusMode(value: Long) = setValue(DPC_FOCUS_MODE, value)
     fun setFocusArea(value: Long) = setValue(DPC_FOCUS_AREA, value)
@@ -371,6 +387,9 @@ class SonyCamera(
         const val DPC_LIVE_VIEW_STATUS = 0xD221
         const val DPC_POSITION_KEY = 0xD25A
         const val DPC_MOVIE_REC = 0xD2C8
+        const val DPC_DATE_TIME = 0xD223
+        const val DPC_SLOT1_TIME = 0xD24A
+        const val DPC_SLOT2_TIME = 0xD258
         const val DPC_FOCUS_MODE = 0x500A
         const val DPC_FOCUS_AREA = 0xD22C
         const val DPC_FOCUS_FOUND = 0xD213
@@ -424,6 +443,15 @@ class SonyCamera(
             DT_INT64, DT_UINT64 -> 8
             DT_INT128, DT_UINT128 -> 16
             else -> -1
+        }
+
+        /** A PTP string: u8 character count (with the terminator), UTF-16LE characters, 0x0000. */
+        fun encodeString(text: String): ByteArray {
+            val b = ByteBuffer.allocate(1 + (text.length + 1) * 2).order(ByteOrder.LITTLE_ENDIAN)
+            b.put((text.length + 1).toByte())
+            for (c in text) b.putShort(c.code.toShort())
+            b.putShort(0)
+            return b.array()
         }
 
         fun encode(value: Long, type: Int): ByteArray {
