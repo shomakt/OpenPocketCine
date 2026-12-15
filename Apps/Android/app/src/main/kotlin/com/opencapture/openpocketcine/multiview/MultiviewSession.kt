@@ -698,6 +698,8 @@ class MultiviewSession(
             enableSends += 1
         }
 
+        private var lastAutoRejoinAt = 0L
+
         /** DJI's feed watchdog ladder on this tile's own link, once a second while it publishes. */
         override fun repair(context: MultiviewRepairContext): MultiviewRepairStep {
             if (isSonyTile) return repairSony(context)
@@ -738,6 +740,35 @@ class MultiviewSession(
                 append(",\"referenceRecoveryNeeded\":${decoder.referenceRecoveryNeeded}")
                 append(",\"repairReady\":${decoder.isPresentationReady}")
                 append("}")
+            }
+            // sony-build safety net (upstream #439): connected but no new picture for 8 s after the
+            // ladder had its go: do what Options > Reconnect does, at most once in 30 s. While the
+            // camera records, only the stream and decoder restart, so the take is never touched.
+            if (presentedAge != null && presentedAge > AUTO_REJOIN_NO_PICTURE_MS &&
+                now - lastAutoRejoinAt > AUTO_REJOIN_INTERVAL_MS && camera != null && liveModel == null
+            ) {
+                lastAutoRejoinAt = now
+                report(MultiviewLinkStatus.RECONNECTING)
+                if (recordingNow() == true) {
+                    multiviewLog("multiview: auto-reconnect: no picture ${presentedAge / 1000} s, recording: stream + decoder only")
+                    val cam = camera ?: return MultiviewRepairStep.Handled
+                    return MultiviewRepairStep.Repair {
+                        try {
+                            decoder.rebuildPresentation()
+                            withContext(Dispatchers.IO) { driver.rebuildUdp() }
+                            if (context.running() && this.driver === driver) {
+                                sendEnable(driver, cam)
+                                decoder.beginIDRHold()
+                            }
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (_: Exception) {
+                        }
+                        MultiviewRepairResult.Done
+                    }
+                }
+                multiviewLog("multiview: auto-reconnect: no picture ${presentedAge / 1000} s")
+                return MultiviewRepairStep.Repair { MultiviewRepairResult.Rejoin }
             }
             if (checkForegroundDecoder && udpAlive) {
                 checkForegroundDecoder = false
@@ -1263,6 +1294,8 @@ class MultiviewSession(
         private const val SUBSCRIBE_SETTLE_MS = 150L
         private const val SONY_OPEN_MS = 30_000L
         private const val SONY_STALL_MS = 6_000L
+        private const val AUTO_REJOIN_NO_PICTURE_MS = 8_000L
+        private const val AUTO_REJOIN_INTERVAL_MS = 30_000L
         private const val SONY_FIRST_PICTURE_MS = 15_000L
     }
 }
