@@ -44,7 +44,6 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
 
     private fun refreshGimbalPresets() {
         val id = connectedCamera?.id
-        if (id == gimbalPresetCameraId) return
         gimbalPresetCameraId = id
         _gimbalActivePreset.value = id?.let { gimbalPresetPrefs.getInt("$it#active", -1) } ?: -1
         _gimbalPresets.value = List(GIMBAL_PRESET_COUNT) { i ->
@@ -356,4 +355,237 @@ patch(app, [
 PYEOF
 grep -q 'fun goToGimbalPreset' ../OpenCine/Android/dji/src/main/kotlin/com/opencapture/opencine/dji/PocketCameraSession.kt
 grep -q 'LiveGimbalPresetBar(source.host' ../OpenCine/Android/camera-controls/src/main/kotlin/com/opencapture/opencine/cameracontrols/MonitorOperatorVocabularySurface.kt
+# Multiview: presets 1-4 for the focused (blue-framed) tile in the empty strip under the grid. Same
+# store as Live View (per camera id), same plain timed-target drive over that tile's own datalink,
+# zoom after the pan. Hidden for tiles without a gimbal (Sony bodies) and while a tile is in Live View.
+mkdir -p Apps/Android/app/src/main/kotlin/com/opencapture/openpocketcine/multiview
+cat > Apps/Android/app/src/main/kotlin/com/opencapture/openpocketcine/multiview/MultiviewGimbalPresets.kt <<'KT'
+package com.opencapture.openpocketcine.multiview
+
+import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.opencapture.opencine.dji.DatalinkDriver
+import com.opencapture.opencine.dji.NativeGimbalFeedback
+import com.opencapture.opencine.dji.clamped
+import com.opencapture.opencine.dji.CMD_GIMBAL_ANGLE
+import com.opencapture.opencine.dji.CMD_ZOOM
+import com.opencapture.opencine.dji.RX_GIMBAL
+import com.opencapture.opencine.dji.gimbalTimedTarget
+import com.opencapture.opencine.dji.zoomLens
+import com.opencapture.opencine.motion.GimbalPath
+import com.opencapture.opencine.motion.GimbalWaypoint
+import com.opencapture.opencine.vocabulary.CamFov
+import com.opencapture.opencine.vocabulary.CameraCommands
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+private const val MV_PRESET_TAG = "MultiviewPresets"
+private val MV_PRESET_SECONDS = doubleArrayOf(1.5, 4.0, 10.0)
+private val MV_PRESET_PACE = listOf("FAST", "MID", "CINE")
+
+/** The Live View preset store ("openpocketcine.gimbal-presets", `id#i` = yaw,pitch,zoom,nativePitch). */
+internal class MultiviewPresetStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("openpocketcine.gimbal-presets", Context.MODE_PRIVATE)
+    fun preset(id: String, i: Int): GimbalWaypoint? {
+        val p = prefs.getString("$id#$i", null)?.split(',') ?: return null
+        if (p.size < 3) return null
+        return GimbalWaypoint(p[0].toDoubleOrNull() ?: return null, p[1].toDoubleOrNull() ?: return null,
+            p[2].toDoubleOrNull() ?: return null, p.getOrNull(3)?.toDoubleOrNull())
+    }
+    fun save(id: String, i: Int, pose: GimbalWaypoint) {
+        prefs.edit().putString("$id#$i", "${pose.yawDeg},${pose.pitchDeg},${pose.zoom},${pose.nativePitchDeg ?: ""}")
+            .putInt("$id#active", i).apply()
+    }
+    fun active(id: String): Int = prefs.getInt("$id#active", -1)
+    fun setActive(id: String, i: Int) = prefs.edit().putInt("$id#active", i).apply()
+    var pace: Int
+        get() = prefs.getInt("pace", 1).coerceIn(0, 2)
+        set(value) = prefs.edit().putInt("pace", value.coerceIn(0, 2)).apply()
+}
+
+private fun freshFeedback(driver: DatalinkDriver): NativeGimbalFeedback? =
+    driver.latestNativeProgramFeedback?.takeIf { SystemClock.elapsedRealtimeNanos() / 1e9 - it.receivedAt in 0.0..0.3 }
+
+/** Same rule as the Live View preset: native pitch rebased on the live pose (1 deg per deg of look-up). */
+private fun sendTarget(driver: DatalinkDriver, way: GimbalWaypoint, seconds: Double): Boolean {
+    val sample = freshFeedback(driver) ?: return false
+    val live = sample.pose
+    val liveNative = live.nativePitchDeg ?: return false
+    val native = GimbalPath.wrapAngle(liveNative - (way.pitchDeg - live.pitchDeg))
+    val payload = CameraCommands.gimbalTimedTarget(way.clamped().copy(nativePitchDeg = native), live,
+        sample.nativePitch, null, kotlin.math.round(seconds * 10) / 10) ?: return false
+    driver.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_ANGLE, payload = payload, flags = 0,
+        receiver = CameraCommands.RX_GIMBAL)
+    return true
+}
+
+private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, seconds: Double, lensNow: () -> Double) {
+    val target = goal.clamped()
+    val start = freshFeedback(driver)?.pose ?: run { Log.i(MV_PRESET_TAG, "no fresh gimbal feedback"); return }
+    val lensBefore = lensNow()
+    val span = target.yawDeg - start.yawDeg
+    val legs = kotlin.math.max(1, kotlin.math.ceil(kotlin.math.abs(span) / 150.0).toInt())
+    val legSeconds = (kotlin.math.round(seconds / legs * 10) / 10).coerceIn(0.5, 25.5)
+    Log.i(MV_PRESET_TAG, "go from=$start to=$target ${seconds}s legs=$legs")
+    run {
+        for (leg in 1..legs) {
+            val u = leg.toDouble() / legs
+            val way = target.copy(yawDeg = start.yawDeg + span * u, pitchDeg = start.pitchDeg + (target.pitchDeg - start.pitchDeg) * u)
+            if (!sendTarget(driver, way, legSeconds)) { Log.i(MV_PRESET_TAG, "leg $leg not sent"); return }
+            delay((legSeconds * 1000).toLong() + 150)
+        }
+        for (trim in 1..3) {
+            delay(350)
+            val live = freshFeedback(driver)?.pose ?: break
+            if (kotlin.math.abs(target.yawDeg - live.yawDeg) <= 0.6 && kotlin.math.abs(target.pitchDeg - live.pitchDeg) <= 0.6) break
+            if (!sendTarget(driver, target, 0.6)) break
+            delay(750)
+        }
+    }
+    Log.i(MV_PRESET_TAG, "arrived at ${freshFeedback(driver)?.pose}")
+    val zoom = goal.zoom
+    if (zoom.isFinite() && zoom >= 1.0 && kotlin.math.abs(zoom - lensBefore) > 0.05 && kotlin.math.abs(lensNow() - lensBefore) <= 0.05) {
+        repeat(2) {
+            if (kotlin.math.abs(zoom - lensNow()) <= 0.05) return
+            driver.sendDuml(0x02, CameraCommands.CMD_ZOOM, CameraCommands.zoomLens(CamFov.pinchLens(zoom)))
+            Log.i(MV_PRESET_TAG, "zoom ${CamFov.displayLabel(zoom)}")
+            delay(2_500)
+        }
+    }
+}
+
+/** Presets 1-4 and the pace chip for the focused tile; nothing for a tile without a gimbal. */
+@Composable
+internal fun MultiviewPresetBar(session: MultiviewSession, modifier: Modifier = Modifier) {
+    if (session.tiles.any { it.liveModel != null }) return
+    val tile = session.tiles.getOrNull(session.focusedIndex) ?: return
+    val camera = tile.camera ?: return
+    if (!camera.model.hasGimbal) return
+    val context = LocalContext.current
+    val store = remember { MultiviewPresetStore(context) }
+    val scope = rememberCoroutineScope()
+    val jobs = remember { HashMap<Int, Job>() }
+    var revision by remember { mutableIntStateOf(0) }
+    var pace by remember { mutableIntStateOf(store.pace) }
+    var note by remember { mutableStateOf<String?>(null) }
+    val haptics = LocalHapticFeedback.current
+    val id = camera.id
+    val presets = remember(id, revision) { List(4) { store.preset(id, it) } }
+    val active = remember(id, revision) { store.active(id) }
+    fun lens(): Double = tile.settings.zoomFactor ?: 1.0
+    Row(modifier.padding(bottom = 14.dp).background(Color(0xB3141618), RoundedCornerShape(26.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(note ?: "CAM ${'A' + tile.index}", color = Color(0xCCFFFFFF), fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
+        for (i in 0 until 4) {
+            val set = presets[i] != null
+            val on = set && i == active
+            Box(
+                Modifier.size(48.dp)
+                    .background(when { on -> Color(0xF2FF6F4D); set -> Color(0xCC3A3F45); else -> Color(0x80000000) }, CircleShape)
+                    .border(if (on) 2.dp else 1.dp, if (on) Color.White else Color(0x40FFFFFF), CircleShape)
+                    .semantics { contentDescription = "Multiview gimbal preset ${i + 1}" + (if (on) " active" else if (set) " set" else " empty") }
+                    .pointerInput(id, i, tile.index) {
+                        detectTapGestures(
+                            onTap = {
+                                val driver = tile.driver
+                                val goal = store.preset(id, i)
+                                when {
+                                    goal == null -> note = "Preset ${i + 1} empty · hold to save"
+                                    driver == null -> note = "Camera not connected"
+                                    else -> {
+                                        store.setActive(id, i)
+                                        revision += 1
+                                        note = null
+                                        jobs[tile.index]?.cancel()
+                                        jobs[tile.index] = scope.launch {
+                                            drivePreset(driver, goal, MV_PRESET_SECONDS[store.pace], ::lens)
+                                        }
+                                    }
+                                }
+                            },
+                            onLongPress = {
+                                val driver = tile.driver
+                                val live = driver?.let(::freshFeedback)?.pose
+                                if (live == null) {
+                                    note = "Gimbal pose not ready"
+                                } else {
+                                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    val pose = live.copy(zoom = lens()).clamped()
+                                    store.save(id, i, pose)
+                                    revision += 1
+                                    note = "Preset ${i + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
+                                    Log.i(MV_PRESET_TAG, "save ${i + 1} camera=$id $pose")
+                                }
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("${i + 1}", color = if (set) Color.White else Color(0x80FFFFFF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Box(
+            Modifier.size(48.dp).background(Color(0x99000000), RoundedCornerShape(12.dp))
+                .semantics { contentDescription = "Preset pace ${MV_PRESET_PACE[pace]}" }
+                .pointerInput(pace) {
+                    detectTapGestures(onTap = {
+                        pace = (pace + 1) % 3
+                        store.pace = pace
+                    })
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(MV_PRESET_PACE[pace], color = Color(0xFFFFC857), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+KT
+python3 - <<'PYMV'
+p = "Apps/Android/app/src/main/kotlin/com/opencapture/openpocketcine/multiview/MultiviewScreen.kt"
+s = open(p, encoding="utf-8").read()
+old = "com.opencapture.opencine.appkit.MultiviewScreen(session.coordinator, session.screenHost, onClose)\n"
+if s.count(old) != 1:
+    raise SystemExit("gimbal-presets: MultiviewScreen anchor missing")
+i = s.index(old)
+line_start = s.rindex("\n", 0, i) + 1
+indent = s[line_start:i]
+new = (old.rstrip("\n") + "\n" + indent +
+       "MultiviewPresetBar(session, Modifier.align(Alignment.BottomCenter))\n")
+new = ("androidx.compose.foundation.layout.Box(Modifier.fillMaxSize()) {\n" + indent + "    " + old + indent +
+       "    MultiviewPresetBar(session, Modifier.align(Alignment.BottomCenter))\n" + indent + "}\n")
+s = s[:i] + new + s[i + len(old):]
+open(p, "w", encoding="utf-8", newline="\n").write(s)
+PYMV
+grep -q 'MultiviewPresetBar(session, Modifier.align(Alignment.BottomCenter))' Apps/Android/app/src/main/kotlin/com/opencapture/openpocketcine/multiview/MultiviewScreen.kt
 echo "gimbal-presets: applied"
