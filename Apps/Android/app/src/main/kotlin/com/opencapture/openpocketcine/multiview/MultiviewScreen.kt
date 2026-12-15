@@ -60,6 +60,8 @@ fun MultiviewScreen(model: AppModel, session: MultiviewSession, onClose: () -> U
             session.sonyFullSlot = null
         }
     }
+    // sony-build: times every start/stop burst and flags a camera that did not follow in 2 s.
+    LaunchedEffect(session) { session.watchRecording() }
     // sony-build: the shared stage plus Pocket's Sony cameras screen (saved bodies join the Add list).
     var sonyOpen by remember { mutableStateOf(false) }
     val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==

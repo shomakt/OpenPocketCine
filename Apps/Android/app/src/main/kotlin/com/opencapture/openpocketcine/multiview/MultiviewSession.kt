@@ -1017,39 +1017,55 @@ class MultiviewSession(
      * outcome on its own tile. A partial result is never compensated; stopping a camera that
      * started is a separate operator action.
      */
-    suspend fun record(plan: RecordPlan, together: Boolean) {
-        // sony-build: every camera gets its command at once (the plan runs them in parallel); here we
-        // time each camera's confirmation, mark a camera that has not followed after 2 s and log the spread.
-        val start = plan.direction == com.opencapture.opencine.multicam.RecordDirection.START
-        val t0 = SystemClock.elapsedRealtime()
-        val targets = tiles.filter { it.camera != null && it.recordingAvailable && it.recordingNow() != start }
-        if (targets.isNotEmpty()) scope.launch { watchRecord(targets, start, t0) }
-        coordinator.record(plan, together)
-    }
+    suspend fun record(plan: RecordPlan, together: Boolean) = coordinator.record(plan, together)
 
-    /** Last group record timing, for the log and diagnostics: "A 310 ms, B 420 ms · spread 110 ms". */
+    /** Last group record timing, for the log and diagnostics: "A 0 ms, B 420 ms · spread 420 ms". */
     var lastRecordTiming: String? = null
         private set
 
-    private suspend fun watchRecord(targets: List<Tile>, start: Boolean, t0: Long) {
-        val at = HashMap<Int, Long>()
+    /**
+     * sony-build: watches every tile's own recording state, whatever started it (stage button, tile
+     * menu, the camera itself). A burst of starts (or stops) is timed from the first camera that
+     * changed; a connected camera that has not followed after 2 s gets a note on its tile, and the
+     * per-camera times and their spread go to the log. DJI reports its state in its status push, so
+     * its time includes that report's delay.
+     */
+    suspend fun watchRecording() {
+        var prev = tiles.map { it.recordingNow() }
+        var dir: Boolean? = null
+        var since = 0L
         var warned = false
+        val at = HashMap<Int, Long>()
+        fun finish() {
+            val d = dir ?: return
+            val parts = tiles.filter { it.camera != null && (it.index in at || it.recordingAvailable) }
+                .joinToString(", ") { t -> "${t.camera?.name} " + (at[t.index]?.let { "$it ms" } ?: "did not follow") }
+            val spread = if (at.size >= 2) at.values.max() - at.values.min() else 0L
+            lastRecordTiming = "$parts · spread $spread ms"
+            multiviewLog("multiview: rec ${if (d) "start" else "stop"} burst: $lastRecordTiming")
+            dir = null
+        }
         while (true) {
+            delay(50)
             val now = SystemClock.elapsedRealtime()
-            for (t in targets) if (t.index !in at && t.recordingNow() == start) at[t.index] = now - t0
-            if (at.size == targets.size || now - t0 > 10_000L) break
-            if (!warned && now - t0 >= 2_000L) {
+            val cur = tiles.map { it.recordingNow() }
+            for (i in tiles.indices) {
+                val c = cur[i] ?: continue
+                if (prev[i] == null || prev[i] == c) continue
+                if (dir != c) { finish(); dir = c; since = now; warned = false; at.clear() }
+                at.putIfAbsent(i, now - since)
+            }
+            prev = cur
+            val d = dir ?: continue
+            val expected = tiles.filter { it.camera != null && it.recordingAvailable }
+            if (!warned && now - since >= 2_000L) {
                 warned = true
-                for (t in targets) if (t.index !in at) {
-                    t.recordingNote = if (start) "Did not start in 2 s · check camera" else "Did not stop in 2 s · check camera"
+                for (t in expected) if (t.index !in at && t.recordingNow() != d) {
+                    t.recordingNote = if (d) "Did not start in 2 s · check camera" else "Did not stop in 2 s · check camera"
                 }
             }
-            delay(50)
+            if (expected.all { it.index in at || it.recordingNow() == d } || now - since > 10_000L) finish()
         }
-        val parts = targets.joinToString(", ") { t -> "${t.camera?.name ?: "slot ${t.index}"} " + (at[t.index]?.let { "$it ms" } ?: "no confirmation") }
-        val spread = if (at.size >= 2) at.values.max() - at.values.min() else 0L
-        lastRecordTiming = "$parts · spread $spread ms"
-        multiviewLog("multiview: rec ${if (start) "start" else "stop"} confirmed: $lastRecordTiming")
     }
 
     /** Sets every connected Sony body's clock from the tablet's (DJI takes its time from the phone link). */
