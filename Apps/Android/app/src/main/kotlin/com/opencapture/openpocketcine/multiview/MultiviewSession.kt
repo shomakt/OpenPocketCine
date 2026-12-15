@@ -1032,6 +1032,7 @@ class MultiviewSession(
      */
     suspend fun watchRecording() {
         var prev = tiles.map { it.recordingNow() }
+        var prevReady = tiles.map { it.camera != null && it.recordingAvailable }
         var dir: Boolean? = null
         var since = 0L
         var warned = false
@@ -1056,6 +1057,12 @@ class MultiviewSession(
                 at.putIfAbsent(i, now - since)
             }
             prev = cur
+            // A camera that comes back while others roll is offered the take (its Options read "Join recording").
+            val ready = tiles.map { it.camera != null && it.recordingAvailable }
+            for (i in tiles.indices) if (ready[i] && !prevReady[i] && cur[i] != true && cur.any { it == true }) {
+                tiles[i].recordingNote = "Others are recording · Options → Join recording"
+            }
+            prevReady = ready
             val d = dir ?: continue
             val expected = tiles.filter { it.camera != null && it.recordingAvailable }
             if (!warned && now - since >= 2_000L) {
