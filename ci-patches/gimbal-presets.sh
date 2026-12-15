@@ -94,7 +94,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         refreshGimbalPresets()
         val target = _gimbalPresets.value[index]
         if (target == null) {
-            _controlNote.value = "Hold ${index + 1} to save this pose"
+            _controlNote.value = "Preset ${index + 1} empty · hold to save"
             return
         }
         val from = datalink?.latestNativeProgramFeedback?.pose ?: liveGimbalWaypoint
@@ -103,27 +103,70 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
             return
         }
         if (_gimbalMoveRunning.value) cancelProgrammedMove()
+        gimbalPresetZoomJob?.cancel()
         val seconds = GIMBAL_PRESET_SECONDS[_gimbalPresetPace.value.coerceIn(0, 2)]
-        // Pan/tilt first, zoom after: a zoom write while the native program starts stopped the
-        // pan on the Pocket 4P (target 3x: lens zoomed, gimbal stayed). The program moves pan/tilt
-        // at the live zoom; once it is over the preset zoom goes over the plain zoom command
-        // (same as the 1x/3x chips and the slider), and once more if the body dropped it.
+        // A preset is a plain firmware-paced drive to the saved pose, not the A/B take engine: that
+        // engine aborts on any Follow-mode drift ("Camera moved before the take", tablet 4P) and
+        // never trims the pitch a long pan leaves off. Pan/tilt first (legs of at most 150 deg),
+        // the saved pitch corrected from live feedback, the saved zoom only after that.
         val zoom = target.zoom
         val lensBefore = _zoomReadout.value
         val zoomChange = supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
             kotlin.math.abs(zoom - lensBefore) > 0.05
-        val program = GimbalProgram(a = from, b = target.copy(zoom = from.zoom), durationAB = seconds)
         connectedCamera?.id?.let { markGimbalPresetActive(it, index) }
         Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
-        gimbalPresetZoomJob?.cancel()
-        runProgrammedMove(program, quick = true)
-        gimbalPresetZoomJob = scope.launch {
+        val goal = target.clamped()
+        restGimbalStickWire()
+        prepProgrammedMoveGimbal()
+        _gimbalMoveRunning.value = true
+        _gimbalMovePaused.value = false
+        moveDriving = true
+        gimbalPresetZoomJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            var outcome = "arrived"
+            try {
+                val start = presetFeedback()?.pose ?: from
+                val span = goal.yawDeg - start.yawDeg
+                val legs = kotlin.math.max(1, kotlin.math.ceil(kotlin.math.abs(span) / 150.0).toInt())
+                val legSeconds = (kotlin.math.round(seconds / legs * 10) / 10).coerceIn(0.5, 25.5)
+                for (leg in 1..legs) {
+                    if (!_gimbalMoveRunning.value) { outcome = "interrupted"; break }
+                    val u = leg.toDouble() / legs
+                    val way = goal.copy(yawDeg = start.yawDeg + span * u,
+                        pitchDeg = start.pitchDeg + (goal.pitchDeg - start.pitchDeg) * u)
+                    if (!sendPresetTarget(way, legSeconds)) { outcome = "not sent (feedback)"; break }
+                    delay((legSeconds * 1000).toLong() + 150)
+                }
+                if (outcome == "arrived") {
+                    for (trim in 1..3) {
+                        delay(350)
+                        if (!_gimbalMoveRunning.value) { outcome = "interrupted"; break }
+                        val live = presetFeedback()?.pose ?: break
+                        val dy = goal.yawDeg - live.yawDeg
+                        val dp = goal.pitchDeg - live.pitchDeg
+                        if (kotlin.math.abs(dy) <= 0.6 && kotlin.math.abs(dp) <= 0.6) break
+                        Log.i(TAG, "gimbal-preset: trim $trim yaw ${"%.1f".format(dy)} pitch ${"%.1f".format(dp)}")
+                        if (!sendPresetTarget(goal, 0.6)) break
+                        delay(750)
+                    }
+                }
+            } finally {
+                // A newer preset tap cancelled this drive and owns the move state now.
+                val current = gimbalPresetZoomJob === coroutineContext[kotlinx.coroutines.Job]
+                if (!current) {
+                } else if (outcome == "interrupted") {
+                    datalink?.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_ANGLE,
+                        payload = CameraCommands.gimbalTimedStop(), flags = 0, receiver = CameraCommands.RX_GIMBAL)
+                } else if (_gimbalMoveRunning.value) {
+                    _gimbalMoveRunning.value = false
+                    moveDriving = false
+                    gimbalRestedAt = SystemClock.elapsedRealtime()
+                }
+            }
+            Log.i(TAG, "gimbal-preset: move ${index + 1} $outcome at ${presetFeedback()?.pose}")
+            if (outcome == "not sent (feedback)") _controlNote.value = GimbalHudCopy.POSE_NOT_READY
             // Only while the lens still sits where it was: an operator zoom in between wins.
             fun pending() = kotlin.math.abs(zoom - _zoomReadout.value) > 0.05 && kotlin.math.abs(lensBefore - _zoomReadout.value) <= 0.05
-            delay(300)
-            while (_gimbalMoveRunning.value) delay(100)
-            Log.i(TAG, "gimbal-preset: move ${index + 1} ended at $liveGimbalWaypoint note=${_controlNote.value}")
-            if (!zoomChange || !pending()) return@launch
+            if (!zoomChange || outcome == "interrupted" || !pending()) return@launch
             applyGimbalPresetZoom(zoom)
             delay(2_500)
             if (pending() && !_gimbalMoveRunning.value) {
@@ -131,6 +174,30 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
                 applyGimbalPresetZoom(zoom)
             }
         }
+        gimbalPresetZoomJob?.start()
+    }
+
+    private fun presetFeedback(): NativeGimbalFeedback? {
+        val sample = datalink?.latestNativeProgramFeedback ?: return null
+        return sample.takeIf { SystemClock.elapsedRealtimeNanos() / 1e9 - it.receivedAt in 0.0..0.3 }
+    }
+
+    /**
+     * One timed target with its native pitch derived from the live pose (native falls 1 deg per
+     * 1 deg of look-up, as in GimbalMoveEngine.planFromLive), so a handle that tilted since the
+     * save does not skew the pitch.
+     */
+    private fun sendPresetTarget(way: GimbalWaypoint, seconds: Double): Boolean {
+        val link = datalink ?: return false
+        val sample = presetFeedback() ?: return false
+        val live = sample.pose
+        val liveNative = live.nativePitchDeg ?: return false
+        val native = com.opencapture.opencine.motion.GimbalPath.wrapAngle(liveNative - (way.pitchDeg - live.pitchDeg))
+        val payload = CameraCommands.gimbalTimedTarget(way.clamped().copy(nativePitchDeg = native), live,
+            sample.nativePitch, null, kotlin.math.round(seconds * 10) / 10) ?: return false
+        link.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_ANGLE, payload = payload, flags = 0,
+            receiver = CameraCommands.RX_GIMBAL)
+        return true
     }
 
     private fun applyGimbalPresetZoom(zoom: Double) {
