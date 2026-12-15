@@ -123,6 +123,14 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         gimbalPresetZoomJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             var outcome = "arrived"
             try {
+                presetFeedback()?.pose?.let { live ->
+                    if (live != live.clamped()) {
+                        Log.i(TAG, "gimbal-preset: live pose $live outside the reach; re-centering first")
+                        datalink?.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_MODE,
+                            payload = CameraCommands.gimbalRecenter(), receiver = CameraCommands.RX_GIMBAL)
+                        delay(2_000)
+                    }
+                }
                 val start = presetFeedback()?.pose ?: from
                 val span = goal.yawDeg - start.yawDeg
                 val legs = kotlin.math.max(1, kotlin.math.ceil(kotlin.math.abs(span) / 150.0).toInt())
@@ -143,6 +151,10 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
                         val dy = goal.yawDeg - live.yawDeg
                         val dp = goal.pitchDeg - live.pitchDeg
                         if (kotlin.math.abs(dy) <= 0.6 && kotlin.math.abs(dp) <= 0.6) break
+                        if (kotlin.math.abs(dy) > 10 || kotlin.math.abs(dp) > 10) {
+                            Log.i(TAG, "gimbal-preset: trim skipped, off by yaw ${"%.1f".format(dy)} pitch ${"%.1f".format(dp)}")
+                            break
+                        }
                         Log.i(TAG, "gimbal-preset: trim $trim yaw ${"%.1f".format(dy)} pitch ${"%.1f".format(dp)}")
                         if (!sendPresetTarget(goal, 0.6)) break
                         delay(750)
@@ -193,7 +205,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         val liveNative = live.nativePitchDeg ?: return false
         val native = com.opencapture.opencine.motion.GimbalPath.wrapAngle(liveNative - (way.pitchDeg - live.pitchDeg))
         val payload = CameraCommands.gimbalTimedTarget(way.clamped().copy(nativePitchDeg = native), live,
-            sample.nativePitch, null, kotlin.math.round(seconds * 10) / 10) ?: return false
+            sample.nativePitch, liveNative, kotlin.math.round(seconds * 10) / 10) ?: return false
         link.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_ANGLE, payload = payload, flags = 0,
             receiver = CameraCommands.RX_GIMBAL)
         return true
@@ -398,6 +410,8 @@ import com.opencapture.opencine.dji.DatalinkDriver
 import com.opencapture.opencine.dji.NativeGimbalFeedback
 import com.opencapture.opencine.dji.clamped
 import com.opencapture.opencine.dji.CMD_GIMBAL_ANGLE
+import com.opencapture.opencine.dji.CMD_GIMBAL_MODE
+import com.opencapture.opencine.dji.gimbalRecenter
 import com.opencapture.opencine.dji.CMD_ZOOM
 import com.opencapture.opencine.dji.RX_GIMBAL
 import com.opencapture.opencine.dji.gimbalTimedTarget
@@ -444,7 +458,7 @@ private fun sendTarget(driver: DatalinkDriver, way: GimbalWaypoint, seconds: Dou
     val liveNative = live.nativePitchDeg ?: return false
     val native = GimbalPath.wrapAngle(liveNative - (way.pitchDeg - live.pitchDeg))
     val payload = CameraCommands.gimbalTimedTarget(way.clamped().copy(nativePitchDeg = native), live,
-        sample.nativePitch, null, kotlin.math.round(seconds * 10) / 10) ?: return false
+        sample.nativePitch, liveNative, kotlin.math.round(seconds * 10) / 10) ?: return false
     driver.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_ANGLE, payload = payload, flags = 0,
         receiver = CameraCommands.RX_GIMBAL)
     return true
@@ -452,6 +466,14 @@ private fun sendTarget(driver: DatalinkDriver, way: GimbalWaypoint, seconds: Dou
 
 private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, seconds: Double, lensNow: () -> Double) {
     val target = goal.clamped()
+    freshFeedback(driver)?.pose?.let { live ->
+        if (live != live.clamped()) {
+            Log.i(MV_PRESET_TAG, "live pose $live outside the reach; re-centering first")
+            driver.sendDuml(cmdSet = 0x04, cmdId = CameraCommands.CMD_GIMBAL_MODE, payload = CameraCommands.gimbalRecenter(),
+                receiver = CameraCommands.RX_GIMBAL)
+            delay(2_000)
+        }
+    }
     val start = freshFeedback(driver)?.pose ?: run { Log.i(MV_PRESET_TAG, "no fresh gimbal feedback"); return }
     val lensBefore = lensNow()
     val span = target.yawDeg - start.yawDeg
@@ -469,6 +491,10 @@ private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, se
             delay(350)
             val live = freshFeedback(driver)?.pose ?: break
             if (kotlin.math.abs(target.yawDeg - live.yawDeg) <= 0.6 && kotlin.math.abs(target.pitchDeg - live.pitchDeg) <= 0.6) break
+            if (kotlin.math.abs(target.yawDeg - live.yawDeg) > 10 || kotlin.math.abs(target.pitchDeg - live.pitchDeg) > 10) {
+                Log.i(MV_PRESET_TAG, "trim skipped, off by more than 10 deg at $live")
+                break
+            }
             if (!sendTarget(driver, target, 0.6)) break
             delay(750)
         }
