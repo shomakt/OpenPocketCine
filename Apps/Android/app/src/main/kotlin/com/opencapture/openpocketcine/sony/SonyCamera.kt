@@ -59,7 +59,7 @@ class SonyCamera(
     private val address: String,
     private val bind: (Socket) -> Unit,
     private val guid: ByteArray,
-    private val log: (String) -> Unit,
+    private val rawLog: (String) -> Unit,
 ) {
     private var tunnel: SonySshTunnel? = null
     private var ptp: PtpIp? = null
@@ -120,6 +120,19 @@ class SonyCamera(
     }
 
     @Volatile private var changed = true
+
+    /** Every line names the body ("sony[ILCE-7M4]: ..."), so two Sony cameras can be told apart in the log. */
+    private fun log(line: String) {
+        val name = modelName.ifEmpty { "?" }
+        rawLog(if (line.startsWith("sony: ")) "sony[$name]: " + line.removePrefix("sony: ") else line)
+    }
+
+    /**
+     * Last battery percent the camera reported in 0..100. Some bodies drop 0xD218 to -1 for a few
+     * seconds after a battery swap or on USB power; the readout keeps the last real value then
+     * instead of falling back to the coarse icon.
+     */
+    @Volatile private var lastBatteryPercent: Int? = null
 
     private fun check(r: PtpIp.Response, what: String, allow: Set<Int> = emptySet()) {
         if (!r.ok && r.code !in allow) throw IOException("$what refused (0x%04X)${authHint(r.code)}".format(r.code))
@@ -183,7 +196,8 @@ class SonyCamera(
             colorTemp = props[DPC_COLOR_TEMP],
             exposureProgram = props[DPC_EXPOSURE_PROGRAM],
             recording = props[DPC_RECORDING_STATE]?.current?.let { it == 1L },
-            battery = props[DPC_BATTERY]?.current?.toInt()?.takeIf { it in 0..100 },
+            battery = props[DPC_BATTERY]?.current?.toInt()?.takeIf { it in 0..100 }
+                ?.also { lastBatteryPercent = it } ?: lastBatteryPercent,
             liveViewEnabled = props[DPC_LIVE_VIEW_STATUS]?.current?.let { it == 1L },
             isoActual = props[DPC_ISO_ACTUAL]?.current?.takeIf { it in 1..10_000_000 },
             batteryBars = props[DPC_BATTERY_INDICATOR]?.current?.let(::batteryBars),
@@ -418,17 +432,17 @@ class SonyCamera(
         const val DT_STRING = 0xFFFF
 
         /**
-         * Sony's battery icon over PTP/IP: one above the Remote SDK's CrBatteryLevel, so 2 pre-end,
-         * 3..6 = 1/4..4/4, 7..9 = 1/3..3/3; the same plus 0x10000 on USB power (0x10000 alone: USB
-         * power, no level). Measured: A7 IV reads 4 while its screen shows 2 of 4 bars, A7S III reads
-         * 6 on a full battery (the SDK numbering showed them as 3/4 and 1/3).
+         * Sony's battery icon over PTP/IP: 2 pre-end, 3..6 = 1/4..4/4, 7 and above full; the same plus
+         * 0x10000 on USB power (0x10000 alone: USB power, no level). Measured 2026-12-15 with both
+         * batteries full: A7S III reads 6 or 7, A7 IV reads 7 with 0xD218 = 100 (so 7..9 are not
+         * thirds, as the Remote SDK numbering suggested); A7 IV reads 4 at 14 % and 5 at 21 %.
          */
         fun batteryBars(v: Long): Pair<Int, Int>? {
             val level = if (v > 0x10000L) v - 0x10000L else v
             return when (level) {
                 2L -> 0 to 4
                 in 3L..6L -> (level - 2).toInt() to 4
-                in 7L..9L -> (level - 6).toInt() to 3
+                in 7L..9L -> 4 to 4
                 else -> null
             }
         }
