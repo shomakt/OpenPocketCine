@@ -84,7 +84,8 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         gimbalPresetPrefs.edit().putString("$id#$index", "${pose.yawDeg},${pose.pitchDeg},${pose.zoom},$nat").apply()
         _gimbalPresets.value = _gimbalPresets.value.toMutableList().also { it[index] = pose }
         markGimbalPresetActive(id, index)
-        _controlNote.value = "Preset ${index + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
+        // Pocket 3: presets are pan/tilt only (operator, 2026-12-15); Pocket 4P keeps its zoom.
+        _controlNote.value = if (presetsSkipZoom) "Preset ${index + 1} saved" else "Preset ${index + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
         Log.i(TAG, "gimbal-preset: save ${index + 1} camera=$id $pose")
     }
 
@@ -110,7 +111,7 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         // the saved pitch corrected from live feedback, the saved zoom only after that.
         val zoom = target.zoom
         val lensBefore = _zoomReadout.value
-        val zoomChange = supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
+        val zoomChange = !presetsSkipZoom && supportsZoom && zoom.isFinite() && zoom >= 1.0 &&
             kotlin.math.abs(zoom - lensBefore) > 0.05
         connectedCamera?.id?.let { markGimbalPresetActive(it, index) }
         Log.i(TAG, "gimbal-preset: go ${index + 1} camera=${connectedCamera?.id} ${seconds}s from=$from to=$target zoom=${if (zoomChange) zoom else "keep"}")
@@ -187,6 +188,9 @@ SESSION_BLOCK = '''    // --- Gimbal presets 1-4 (honor-build): per camera id, k
         }
         gimbalPresetZoomJob?.start()
     }
+
+    private val presetsSkipZoom: Boolean
+        get() = connectedCamera?.model?.name?.contains("Pocket 3", ignoreCase = true) == true
 
     private fun presetFeedback(): NativeGimbalFeedback? {
         val sample = datalink?.latestNativeProgramFeedback ?: return null
@@ -464,7 +468,7 @@ private fun sendTarget(driver: DatalinkDriver, way: GimbalWaypoint, seconds: Dou
     return true
 }
 
-private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, seconds: Double, lensNow: () -> Double) {
+private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, seconds: Double, lensNow: () -> Double, skipZoom: Boolean) {
     val target = goal.clamped()
     freshFeedback(driver)?.pose?.let { live ->
         if (live != live.clamped()) {
@@ -501,7 +505,7 @@ private suspend fun drivePreset(driver: DatalinkDriver, goal: GimbalWaypoint, se
     }
     Log.i(MV_PRESET_TAG, "arrived at ${freshFeedback(driver)?.pose}")
     val zoom = goal.zoom
-    if (zoom.isFinite() && zoom >= 1.0 && kotlin.math.abs(zoom - lensBefore) > 0.05 && kotlin.math.abs(lensNow() - lensBefore) <= 0.05) {
+    if (!skipZoom && zoom.isFinite() && zoom >= 1.0 && kotlin.math.abs(zoom - lensBefore) > 0.05 && kotlin.math.abs(lensNow() - lensBefore) <= 0.05) {
         repeat(2) {
             if (kotlin.math.abs(zoom - lensNow()) <= 0.05) return
             driver.sendDuml(0x02, CameraCommands.CMD_ZOOM, CameraCommands.zoomLens(CamFov.pinchLens(zoom)))
@@ -518,6 +522,8 @@ internal fun MultiviewPresetBar(session: MultiviewSession, modifier: Modifier = 
     val tile = session.tiles.getOrNull(session.focusedIndex) ?: return
     val camera = tile.camera ?: return
     if (!camera.model.hasGimbal) return
+    // Pocket 3: presets are pan/tilt only (operator, 2026-12-15).
+    val skipZoom = camera.model.name.contains("Pocket 3", ignoreCase = true)
     val context = LocalContext.current
     val store = remember { MultiviewPresetStore(context) }
     val scope = rememberCoroutineScope()
@@ -555,7 +561,7 @@ internal fun MultiviewPresetBar(session: MultiviewSession, modifier: Modifier = 
                                         note = null
                                         jobs[tile.index]?.cancel()
                                         jobs[tile.index] = scope.launch {
-                                            drivePreset(driver, goal, MV_PRESET_SECONDS[store.pace], ::lens)
+                                            drivePreset(driver, goal, MV_PRESET_SECONDS[store.pace], ::lens, skipZoom)
                                         }
                                     }
                                 }
@@ -570,7 +576,7 @@ internal fun MultiviewPresetBar(session: MultiviewSession, modifier: Modifier = 
                                     val pose = live.copy(zoom = lens()).clamped()
                                     store.save(id, i, pose)
                                     revision += 1
-                                    note = "Preset ${i + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
+                                    note = if (skipZoom) "Preset ${i + 1} saved" else "Preset ${i + 1} saved · ${CamFov.displayLabel(pose.zoom)}"
                                     Log.i(MV_PRESET_TAG, "save ${i + 1} camera=$id $pose")
                                 }
                             },
